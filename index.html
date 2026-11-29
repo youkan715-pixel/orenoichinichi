@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>俺の一日</title>
+<meta name="theme-color" content="#1f4e79">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="俺の一日">
+<style>
+:root{
+  --bg:#f5f6f8; --card:#fff; --text:#1c2430; --sub:#6b7686; --line:#e1e5ea;
+  --accent:#1f4e79; --accent-text:#fff; --soft:#e8eff6; --done:#2e7d4f; --warn:#b3261e;
+}
+@media (prefers-color-scheme: dark){
+  :root{ --bg:#12161c; --card:#1b2129; --text:#e8ecf1; --sub:#98a3b3; --line:#2c3440;
+    --accent:#7fb2e0; --accent-text:#0d1620; --soft:#222c38; --done:#6cc391; --warn:#f2867f; }
+}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+html{-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--bg);color:var(--text);
+  font-family:-apple-system,BlinkMacSystemFont,"Hiragino Sans","Yu Gothic UI","Segoe UI",sans-serif;
+  font-size:16px;line-height:1.6;overflow-wrap:anywhere}
+button,input,textarea{font:inherit;color:inherit}
+a{color:var(--accent)}
+main{max-width:640px;margin:0 auto;padding:calc(12px + env(safe-area-inset-top)) 12px calc(84px + env(safe-area-inset-bottom))}
+
+.head{display:flex;align-items:center;gap:8px;margin:4px 0 12px}
+.head h1{flex:1;margin:0;font-size:20px;text-align:center}
+.nav{width:44px;height:44px;border:1px solid var(--line);border-radius:10px;background:var(--card);font-size:20px;line-height:1}
+.nav:disabled{opacity:.3}
+.badge{display:block;text-align:center;font-size:13px;color:var(--sub);margin:-6px 0 10px}
+.msg{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:28px 16px;text-align:center;color:var(--sub)}
+
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px;margin-bottom:10px}
+.card h2{margin:0 0 10px;font-size:14px;color:var(--sub);font-weight:600;letter-spacing:.04em}
+.umbrella{font-size:18px;font-weight:700;margin:0 0 10px}
+.wrow{display:grid;grid-template-columns:4.2em 4em 1fr;gap:4px 10px;align-items:baseline;padding:8px 0;border-top:1px solid var(--line)}
+.wrow .temp{font-variant-numeric:tabular-nums;white-space:nowrap}
+.wrow .temp small{color:var(--sub)}
+.wrow .rain{grid-column:1/-1;display:flex;gap:14px;font-size:14px;color:var(--sub);font-variant-numeric:tabular-nums}
+.wrow .rain b{color:var(--text);font-weight:600}
+.wrow .rain .wet b{color:var(--accent)}
+
+.ev{display:grid;grid-template-columns:6.2em 1fr;gap:10px;padding:8px 0;border-top:1px solid var(--line)}
+.ev:first-of-type,.wrow:first-of-type{border-top:0;padding-top:0}
+.ev .time{color:var(--sub);font-variant-numeric:tabular-nums;white-space:nowrap}
+.ev .place{display:block;font-size:13px;color:var(--sub)}
+.none{margin:0;color:var(--sub)}
+
+.seg{display:flex;gap:6px;margin-bottom:6px}
+.seg button{flex:1;min-height:40px;border:1px solid var(--line);border-radius:8px;background:var(--bg)}
+.seg button[aria-pressed=true]{background:var(--accent);color:var(--accent-text);border-color:var(--accent);font-weight:600}
+.news{padding:10px 0;border-top:1px solid var(--line)}
+.news:first-of-type{border-top:0}
+.chip{display:inline-block;font-size:12px;padding:1px 8px;border-radius:99px;background:var(--soft);color:var(--accent);font-weight:600}
+.news a{display:block;margin:4px 0 2px;font-weight:600;text-decoration:none}
+.news p{margin:0;font-size:15px;color:var(--sub)}
+
+.phrase{padding:10px 0;border-top:1px solid var(--line)}
+.phrase:first-of-type{border-top:0;padding-top:0}
+.phrase .en{font-size:18px;font-weight:700}
+.phrase .scene{font-size:13px;color:var(--sub)}
+.phrase .ex{margin:4px 0 0;font-size:15px;font-style:italic}
+
+.q{padding:12px 0;border-top:1px solid var(--line)}
+.q:first-of-type{border-top:0;padding-top:0}
+.q .ja{font-weight:600;margin:0 0 8px}
+.q textarea{width:100%;min-height:64px;padding:9px 10px;border:1px solid var(--line);border-radius:8px;background:var(--bg);resize:vertical}
+.btn{min-height:44px;padding:0 18px;border:0;border-radius:8px;background:var(--accent);color:var(--accent-text);font-weight:600}
+.btn:disabled{opacity:.4}
+.q .btn{margin-top:6px}
+.ans dl{margin:0;display:grid;grid-template-columns:auto 1fr;gap:4px 10px;font-size:15px}
+.ans dt{color:var(--sub);white-space:nowrap}
+.ans dd{margin:0}
+.ans .wait{margin:6px 0 0;font-size:14px;color:var(--sub)}
+.ans .cmt{margin:8px 0 0;padding:8px 10px;border-radius:8px;background:var(--soft);font-size:15px}
+
+.form label{display:block;font-size:14px;color:var(--sub);margin:12px 0 4px}
+.form input{width:100%;min-height:44px;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--bg)}
+.form .btn{margin-top:14px;width:100%}
+.note{margin:10px 0 0;font-size:14px;color:var(--sub)}
+
+.tabs{position:fixed;left:0;right:0;bottom:0;display:flex;background:var(--card);border-top:1px solid var(--line);
+  padding-bottom:env(safe-area-inset-bottom)}
+.tabs button{flex:1;min-height:56px;border:0;background:none;font-size:12px;color:var(--sub);padding:0 2px}
+.tabs button[aria-current=page]{color:var(--accent);font-weight:700}
+</style>
+</head>
+<body>
+<main id="view"></main>
+<nav class="tabs" id="tabs" aria-label="ページ"></nav>
+<script src="store.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
