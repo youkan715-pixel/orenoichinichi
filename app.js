@@ -158,14 +158,16 @@
   function weatherCard(p) {
     var c = card('天気', el('p', {class: 'umbrella', text: '☂ ' + p.umbrella}));
     p.weather.forEach(function (w) {
+      if (w.failed) { c.appendChild(el('div', {class: 'wrow'}, el('strong', {text: w.city}), el('span', {class: 'none', text: '天気を取れませんでした'}))); return; }
       var rain = el('div', {class: 'rain'});
       w.rain.forEach(function (r) {
         rain.appendChild(el('span', {class: r.pop >= 50 ? 'wet' : ''}, r.band + ' ', el('b', {text: r.pop + '%'})));
       });
       c.appendChild(el('div', {class: 'wrow'},
         el('strong', {text: w.city}), el('span', {text: w.label}),
-        el('span', {class: 'temp'}, w.tmax + '°', el('small', {text: ' / ' + w.tmin + '°'})),
+        el('span', {class: 'temp'}, (w.tmax == null ? '—' : w.tmax + '°'), el('small', {text: ' / ' + (w.tmin == null ? '—' : w.tmin + '°')})),
         rain));
+      if (w.source && !c.querySelector('.wsrc')) c.appendChild(el('p', {class: 'status wsrc', text: '取れなかった市は、' + w.source + 'の予報で代えています'}));
     });
     return c;
   }
