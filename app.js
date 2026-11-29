@@ -863,8 +863,8 @@
     var split = el('input', {type: 'checkbox', id: 'r-split'}); split.checked = init.split;
     var track = el('input', {type: 'checkbox', id: 'r-track'}); track.checked = init.track;
     var overlap = el('input', {type: 'checkbox', id: 'r-overlap'});
-    overlap.checked = typeof init.overlap === 'boolean' ? init.overlap : init.id === 'lunch';
-    var overlapRow = el('label', {class: 'check'}, overlap, 'カレンダーの予定と重なってよい（仕事中の昼食など）');
+    overlap.checked = init.overlap === true;
+    var overlapRow = el('label', {class: 'check'}, overlap, 'カレンダーの予定と重なってよい（ふだんは外したまま）');
     var items = el('input', {type: 'text', id: 'r-items', maxlength: '100', autocomplete: 'off', placeholder: '例：朝食・歯磨き・洗顔・着替え'});
     items.value = init.items || '';
     function sync() { win.hidden = !windowed.checked; overlapRow.hidden = !windowed.checked || track.checked; }
