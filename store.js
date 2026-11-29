@@ -354,4 +354,19 @@ function createStore(env) {
   };
 }
 
+// 長いタスクの終わる見込み。from の日から、曜日ごとの分（日曜が0番）を足して left 分に届く日。
+// short は until までに足りない分（until がなければ 0）。365日×3 で届かなければ finish は ''。
+createStore.pace = function (minutes, from, until, left) {
+  var t = Date.parse(from + 'T00:00:00Z'), sum = 0, byUntil = 0, finish = '';
+  if (left <= 0) return {finish: from, short: 0};
+  for (var i = 0; i < 1095 && !finish; i++) {
+    var d = new Date(t + i * 86400e3), ds = d.toISOString().slice(0, 10);
+    sum += minutes[d.getUTCDay()] || 0;
+    if (!until || ds <= until) byUntil = sum;
+    if (sum >= left) finish = ds;
+  }
+  if (until && !finish) byUntil = Math.min(byUntil, sum);
+  return {finish: finish, short: until ? Math.max(0, left - byUntil) : (finish ? 0 : left)};
+};
+
 if (typeof module !== 'undefined') module.exports = createStore;

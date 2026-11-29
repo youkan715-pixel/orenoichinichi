@@ -718,6 +718,7 @@
       });
     }
     c.appendChild(el('button', {type: 'button', class: 'btn2 wide', text: '臨時タスクを足す', onclick: openTaskForm}));
+    c.appendChild(el('button', {type: 'button', class: 'btn2 wide', text: '長く続けるタスクを足す', onclick: function () { openLongForm(null); }}));
     return c;
   }
 
@@ -766,7 +767,12 @@
     d.progress.forEach(function (p) {
       var box = el('div', {class: 'prog'}, el('strong', {text: p.name}));
       if (p.until) box.appendChild(el('span', {class: 'lock', text: dayLabel(p.until) + 'まで・あと' + p.daysLeft + '日'}));
-      box.appendChild(el('p', {text: p.days ? '累計 ' + hours(p.done) + ' ／ 目標 ' + hours(p.goal) + '（' + Math.round(p.done / p.goal * 100) + '%）' : 'まだ記録がありません'}));
+      if (p.total > 0) {
+        box.appendChild(el('p', {text: p.done >= p.total ? '合計 ' + hours(p.total) + ' に届きました。おつかれさまでした'
+          : '合計 ' + hours(p.total) + ' のうち ' + hours(p.done) + '（' + Math.round(p.done / p.total * 100) + '%）'}));
+        if (p.done < p.total) box.appendChild(el('p', {class: 'status', text: paceText(p.minutes, p.until, p.total - p.done)}));
+      }
+      if (!(p.total > 0)) box.appendChild(el('p', {text: p.days ? '累計 ' + hours(p.done) + ' ／ 目標 ' + hours(p.goal) + '（' + Math.round(p.done / p.goal * 100) + '%）' : 'まだ記録がありません'}));
       if (p.debt > 0) box.appendChild(el('p', {class: 'warnline', text: '不足 ' + hours(p.debt) + ' → 1日 ' + Math.min(30, p.debt) + '分ずつ上乗せします'}));
       if (p.missing) box.appendChild(el('p', {class: 'status', text: '記録のない日が ' + p.missing + '日あります（不足には数えていません）'}));
       c.appendChild(box);
@@ -841,21 +847,84 @@
   function routineSummary(r) {
     var same = r.minutes.every(function (m) { return m === r.minutes[0]; });
     var per = same ? '毎日 ' + hours(r.minutes[0]) : r.minutes.map(function (m, i) { return WEEK[i] + (m ? hours(m) : '—'); }).join(' ');
-    return per + (r.from ? '・' + r.from + '–' + r.to : '') + (r.split ? '・分けてよい' : '') + (r.from && !r.track && r.overlap ? '・予定と重ねてよい' : '') + (r.until ? '・' + dayLabel(r.until) + 'まで' : '');
+    return (r.total > 0 ? '合計 ' + hours(r.total) + '・' : '') + per + (r.from ? '・' + r.from + '–' + r.to : '') + (r.split ? '・分けてよい' : '') + (r.from && !r.track && r.overlap ? '・予定と重ねてよい' : '') + (r.until ? '・' + dayLabel(r.until) + 'まで' : '');
   }
 
-  function openRoutineForm(index) {
-    var cfg = state.settings, init = index == null
-      ? {id: newId(), name: '', minutes: [30, 30, 30, 30, 30, 30, 30], from: '', to: '', split: false, until: '', track: true, overlap: false, items: ''} : cfg.routines[index];
-    var name = el('input', {type: 'text', id: 'r-name', maxlength: '50', autocomplete: 'off'});
-    name.value = init.name;
-    var mins = init.minutes.map(function (m, i) {
+  // 曜日ごとの分の入力欄（日曜から）。
+  function weekInputs(minutes) {
+    var inputs = minutes.map(function (m, i) {
       var inp = el('input', {type: 'number', min: '0', max: '720', step: '5', inputmode: 'numeric', 'aria-label': WEEK[i] + '曜の分'});
       inp.value = m;
       return inp;
     });
-    var week = el('div', {class: 'wk'});
-    mins.forEach(function (inp, i) { week.appendChild(el('label', null, el('span', {text: WEEK[i]}), inp)); });
+    var node = el('div', {class: 'wk'});
+    inputs.forEach(function (inp, i) { node.appendChild(el('label', null, el('span', {text: WEEK[i]}), inp)); });
+    return {inputs: inputs, node: node};
+  }
+
+  // 終わる見込みのひとこと。left は残りの分。
+  function paceText(minutes, until, left) {
+    var p = createStore.pace(minutes, store.today(), until, left);
+    if (!p.finish) return 'このペースでは終わりません。曜日ごとの分を増やしてください';
+    if (p.short > 0) return 'このペースだと ' + dayLabel(p.finish) + ' に終わる見込み。期限までに ' + hours(p.short) + ' 足りません';
+    return 'このペースで ' + dayLabel(p.finish) + ' に終わる見込み';
+  }
+
+  // 長く続けるタスク（合計の時間がある、記録する習慣）を足す・直す。index は設定の習慣の番号。
+  function openLongForm(index) {
+    var cfg = state.settings, init = index == null
+      ? {id: newId(), name: '', minutes: [0, 60, 0, 60, 0, 60, 0], from: '', to: '', split: true, until: '', track: true, overlap: false, items: '', total: 1200}
+      : cfg.routines[index];
+    var name = el('input', {type: 'text', id: 'l-name', maxlength: '50', autocomplete: 'off', placeholder: '例：簿記の勉強'});
+    name.value = init.name;
+    var total = el('input', {type: 'number', id: 'l-total', min: '0.5', max: '1600', step: '0.5', inputmode: 'decimal'});
+    total.value = init.total / 60;
+    var wk = weekInputs(init.minutes);
+    var until = el('input', {type: 'date', id: 'l-until', min: store.today()}); until.value = init.until || '';
+    var split = el('input', {type: 'checkbox', id: 'l-split'}); split.checked = init.split;
+    var note = el('p', {class: 'status', 'aria-live': 'polite'});
+    function read() {
+      return {mins: wk.inputs.map(function (i) { return Number(i.value); }), total: Math.round(Number(total.value) * 60)};
+    }
+    function sync() {
+      var v = read();
+      note.textContent = v.total > 0 && v.mins.every(function (m) { return Number.isInteger(m) && m >= 0; }) ? paceText(v.mins, until.value, v.total) : '';
+    }
+    [total, until].concat(wk.inputs).forEach(function (i) { i.addEventListener('input', sync); });
+    sync();
+    var actions = [{label: index == null ? '足して作り直す' : '決定', kind: 'btn', run: function () {
+      var v = read(), n = name.value.trim();
+      if (!n) return 'やることを入れてください';
+      if (!(v.total >= 30 && v.total <= 100000) || Number(total.value) * 2 % 1 !== 0) return '合計の時間は、0.5 時間きざみで入れてください（0.5 以上）';
+      if (v.mins.some(function (m, i) { return wk.inputs[i].value === '' || !Number.isInteger(m) || m < 0 || m > 720; })) return '分は、0〜720 の整数で入れてください';
+      if (v.mins.every(function (m) { return m === 0; })) return 'やる曜日を、1つ以上入れてください';
+      if (!until.value) return 'いつまでやるかを入れてください';
+      var r = {id: init.id, name: n, minutes: v.mins, from: '', to: '', split: split.checked, until: until.value, track: true, overlap: false, items: init.items || '', total: v.total};
+      changeSettings(function (x) { if (index == null) x.routines.push(r); else x.routines[index] = r; }, index == null);
+    }}];
+    var armed = false;
+    if (index != null) actions.push({label: '消す', kind: 'btn danger', run: function () {
+      if (!armed) { armed = true; return 'もう一度「消す」を押すと、このタスクが消えます（これまでの記録は残ります）'; }
+      changeSettings(function (x) { x.routines.splice(index, 1); });
+    }});
+    openDialog(index == null ? '長く続けるタスクを足す' : '長く続けるタスクを直す', [
+      el('label', {for: 'l-name', text: 'やること'}), name,
+      el('label', {for: 'l-total', text: '合計の時間（時間）'}), total,
+      el('span', {class: 'flabel', text: 'ペース：曜日ごとの分。やらない曜日は 0'}), wk.node,
+      el('label', {for: 'l-until', text: 'いつまで'}), until,
+      el('label', {class: 'check'}, split, '分けて入れてよい（1回30〜90分）'),
+      note
+    ], actions);
+    if (index == null) name.focus();
+  }
+
+  function openRoutineForm(index) {
+    if (index != null && state.settings.routines[index].total > 0) return openLongForm(index);
+    var cfg = state.settings, init = index == null
+      ? {id: newId(), name: '', minutes: [30, 30, 30, 30, 30, 30, 30], from: '', to: '', split: false, until: '', track: true, overlap: false, items: ''} : cfg.routines[index];
+    var name = el('input', {type: 'text', id: 'r-name', maxlength: '50', autocomplete: 'off'});
+    name.value = init.name;
+    var wk = weekInputs(init.minutes), mins = wk.inputs, week = wk.node;
     var windowed = el('input', {type: 'checkbox', id: 'r-win'});
     windowed.checked = !!init.from;
     var from = timeInput('r-from', init.from, '時間帯の始まり'), to = timeInput('r-to', init.to, '時間帯の終わり');
@@ -874,7 +943,7 @@
     var actions = [{label: '決定', kind: 'btn', run: function () {
       var r = {id: init.id, name: name.value.trim(), minutes: mins.map(function (i) { return Number(i.value); }),
                from: windowed.checked ? from.value : '', to: windowed.checked ? to.value : '', split: split.checked, until: until.value, track: track.checked,
-               overlap: windowed.checked && !track.checked && overlap.checked, items: items.value.trim()};
+               overlap: windowed.checked && !track.checked && overlap.checked, items: items.value.trim(), total: 0};
       if (!r.name) return '名前を入れてください';
       if (r.minutes.some(function (m, i) { return mins[i].value === '' || !Number.isInteger(m) || m < 0 || m > 720; })) return '分は、0〜720 の整数で入れてください';
       if (windowed.checked) {
