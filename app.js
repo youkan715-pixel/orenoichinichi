@@ -20,6 +20,7 @@
     bad: 'この日の朝刊は読めません',
     offline: '電波がないため読めません'
   };
+  var REPEATS = [['', 'くり返さない'], ['daily', '毎日'], ['weekdays', '平日（月〜金）'], ['weekly', '毎週'], ['biweekly', '隔週'], ['monthly', '毎月'], ['yearly', '毎年']];
   var PROBLEMS = {date: '日付が分かりません', title: '題名がありません', nofree: '空きが見つかりません'};
 
   var state = {
@@ -79,6 +80,13 @@
   function dayLabel(date) {
     var d = new Date(date + 'T00:00:00Z');
     return (d.getUTCMonth() + 1) + '/' + d.getUTCDate() + '(' + WEEK[d.getUTCDay()] + ')';
+  }
+
+  // 毎週（12/31(木)まで）
+  function repeatLabel(e) {
+    if (!e.repeat) return '';
+    var name = REPEATS.filter(function (r) { return r[0] === e.repeat; })[0];
+    return (name ? name[1] : '') + (e.until ? '（' + dayLabel(e.until) + 'まで）' : '');
   }
 
   function timeLabel(e) { return e.allDay ? '終日' : e.start + (e.end ? '–' + e.end : ''); }
@@ -281,7 +289,7 @@
     return {node: el('div', null, el('label', {for: 'f-date', text: '日付'}), input, quick), input: input};
   }
 
-  function openDialog(heading, body, actions) {
+  function openDialog(heading, body, actions, closeLabel) {
     closeDialog();
     var err = el('p', {class: 'err', role: 'alert'});
     var acts = el('div', {class: 'acts'});
@@ -291,7 +299,7 @@
         if (problem) err.textContent = problem; else closeDialog();
       }}));
     });
-    acts.appendChild(el('button', {type: 'button', class: 'btn2', text: 'やめる', onclick: closeDialog}));
+    acts.appendChild(el('button', {type: 'button', class: 'btn2', text: closeLabel || 'やめる', onclick: closeDialog}));
     dlg = el('dialog', {class: 'dlg', 'aria-label': heading}, el('h2', {text: heading}));
     body.forEach(function (b) { if (b) dlg.appendChild(b); });
     dlg.appendChild(err); dlg.appendChild(acts);
@@ -302,8 +310,17 @@
     dlg.showModal();
   }
 
+  // お知らせだけの小さな画面。
+  function openNote(heading, text) {
+    openDialog(heading, [el('p', {text: text})], [], '閉じる');
+  }
+
   // 予定を入れる・直す画面。onSave(予定) を呼ぶ。onDelete があれば「消す」も出す。
-  function openEventForm(heading, init, onSave, onDelete) {
+  // opts.repeat … くり返しの欄を出す（新しく作る時だけ）。
+  // opts.lockDate … 日付を変えさせない（くり返しの「すべての回」を直す時）。
+  // opts.deleteNote … 「消す」を1回押した時に出す、何が消えるかの説明。
+  function openEventForm(heading, init, onSave, onDelete, opts) {
+    opts = opts || {};
     var t = el('input', {type: 'text', id: 'f-title', maxlength: '100', autocomplete: 'off'});
     t.value = init.title || '';
     var date = dateField(init.date);
@@ -326,6 +343,20 @@
     var loc = el('input', {type: 'text', id: 'f-loc', maxlength: '100', autocomplete: 'off'});
     loc.value = init.location || '';
 
+    // くり返し（新しく作る時だけ）
+    var repeat = el('select', {id: 'f-repeat'});
+    REPEATS.forEach(function (r) {
+      var o = el('option', {value: r[0], text: r[1]});
+      if (r[0] === (init.repeat || '')) o.selected = true;
+      repeat.appendChild(o);
+    });
+    var until = el('input', {type: 'date', id: 'f-until', max: shiftDate(store.today(), 730)});
+    until.value = init.until || '';
+    var untilBox = el('div', null, el('label', {for: 'f-until', text: 'いつまで（空なら、ずっと）'}), until);
+    function syncRepeat() { untilBox.hidden = !repeat.value; }
+    repeat.addEventListener('change', syncRepeat); syncRepeat();
+    var repeatBox = opts.repeat ? el('div', null, el('label', {for: 'f-repeat', text: 'くり返し'}), repeat, untilBox) : null;
+
     var actions = [{label: '決定', kind: 'btn', run: function () {
       var ev = {title: t.value.trim(), date: date.input.value, start: allDay.checked ? '' : start.value,
                 end: allDay.checked ? '' : end.value, allDay: allDay.checked, location: loc.value.trim()};
@@ -333,17 +364,26 @@
       if (!ev.date) return '日付を選んでください';
       if (!ev.allDay && (!ev.start || !ev.end)) return '始まりと終わりの時刻を入れてください';
       if (!ev.allDay && ev.start >= ev.end) return '終わりを、始まりより後にしてください';
+      if (opts.repeat && repeat.value) {
+        var dow = new Date(ev.date + 'T00:00:00Z').getUTCDay();
+        if (repeat.value === 'weekdays' && (dow === 0 || dow === 6)) return '「平日」の時は、最初の日を月〜金にしてください';
+        if (until.value && until.value < ev.date) return '「いつまで」を、最初の日より後にしてください';
+        ev.repeat = repeat.value; ev.until = until.value;
+      }
       onSave(ev);
     }}];
+    var armed = false;
     if (onDelete) actions.push({label: '消す', kind: 'btn danger', run: function () {
-      if (!window.confirm('「' + (init.title || '') + '」を消しますか？')) return '消すのをやめました';
+      // まちがって消さないよう、2回押して初めて消す。
+      if (!armed) { armed = true; return 'もう一度「消す」を押すと、' + (opts.deleteNote || 'この予定が') + '消えます'; }
       onDelete();
     }});
     openDialog(heading, [
       el('label', {for: 'f-title', text: '題名'}), t,
-      date.node,
+      opts.lockDate ? el('p', {class: 'status', text: 'すべての回の、題名・時刻・場所を変えます。日付は変わりません。'}) : date.node,
       el('label', {class: 'check'}, allDay, '終日'),
       times,
+      repeatBox,
       el('label', {for: 'f-loc', text: '場所（なくてもよい）'}), loc
     ], actions);
     if (!init.title) t.focus();
@@ -437,7 +477,8 @@
     if (state.editPresets) c.appendChild(el('p', {class: 'status', text: '直したい予定を押してください'}));
 
     c.appendChild(el('button', {type: 'button', class: 'btn2 wide', text: '項目を選んで入れる', onclick: function () {
-      openEventForm('予定を入れる', {date: store.today(), start: '', end: '', allDay: false}, function (ev) { store.addDraft(ev); render(); });
+      openEventForm('予定を入れる', {date: store.today(), start: '', end: '', allDay: false},
+        function (ev) { store.addDraft(ev); render(); }, null, {repeat: true});
     }}));
     return c;
   }
@@ -452,6 +493,7 @@
       if (fixed && !d.problem) box.appendChild(el('div', {class: 'when', text: dayLabel(d.date) + ' ' + timeLabel(d)}));
       box.appendChild(el('div', {class: 'what', text: d.title || '（題名なし）'}));
       if (d.location) box.appendChild(el('div', {class: 'when', text: d.location}));
+      if (d.repeat) box.appendChild(el('div', {class: 'when', text: 'くり返し：' + repeatLabel(d)}));
       if (d.problem) box.appendChild(el('p', {class: 'warn', text: PROBLEMS[d.problem] + '。「直す」で入れてください'}));
 
       if (d.candidates && d.candidates.length) {
@@ -470,11 +512,13 @@
 
       box.appendChild(el('div', {class: 'rowend'},
         el('button', {type: 'button', class: 'btn2', text: '直す', 'aria-label': (d.title || '題名なし') + ' を直す', onclick: function () {
-          var init = ev || {title: d.title, date: d.date, start: d.start, end: d.end, allDay: d.allDay, location: d.location};
+          var init = ev || {title: d.title, date: d.date, start: d.start, end: d.end, allDay: d.allDay, location: d.location,
+                            repeat: d.repeat, until: d.until};
           openEventForm('予定を直す', init, function (next) {
-            store.setDraft(d.id, Object.assign({}, next, {problem: null, candidates: null, chosen: null}));
+            store.setDraft(d.id, Object.assign({}, next, {problem: null, candidates: null, chosen: null,
+              repeat: next.repeat || null, until: next.repeat ? next.until : null}));
             render();
-          });
+          }, null, {repeat: true});
         }}),
         el('button', {type: 'button', class: 'btn2', text: '外す', 'aria-label': (d.title || '題名なし') + ' を外す', onclick: function () { store.dropDraft(d.id); render(); }})));
       c.appendChild(box);
@@ -510,19 +554,40 @@
       var local = String(e.key).indexOf('local:') === 0;
       c.appendChild(el('button', {type: 'button', class: 'evbtn',
         'aria-label': dayLabel(e.date) + ' ' + timeLabel(e) + ' ' + e.title + (e.editable ? ' を直す' : ''),
-        onclick: function () {
-          if (local) { window.alert('この予定は、いまカレンダーに送っているところです。少し待ってから直してください。'); return; }
-          if (!e.editable) { window.alert('この予定は、くり返しの予定か、ほかのカレンダーの予定です。Google カレンダーで直してください。'); return; }
-          openEventForm('予定を直す', e,
-            function (next) { store.change(e.key, next); state.events = store.savedEvents(); render(); flush().then(render); },
-            function () { store.remove(e.key); state.events = store.savedEvents(); render(); flush().then(render); });
-        }},
+        onclick: function () { openEvent(e, local); }},
         el('span', {class: 'time', text: timeLabel(e)}),
         el('span', null, e.title,
           e.location ? el('span', {class: 'place', text: e.location}) : null,
-          local ? el('span', {class: 'lock', text: '送信待ち'}) : !e.editable ? el('span', {class: 'lock', text: '見るだけ'}) : null)));
+          local ? el('span', {class: 'lock', text: '送信待ち'}) : !e.editable ? el('span', {class: 'lock', text: '見るだけ'})
+            : e.series ? el('span', {class: 'lock', text: 'くり返し'}) : null)));
     });
     return c;
+  }
+
+  function applied() { state.events = store.savedEvents(); render(); flush().then(render); }
+
+  // これからの予定を押した時。
+  function openEvent(e, local) {
+    if (local) { openNote('送信待ちの予定です', 'いまカレンダーに送っているところです。少し待ってから直してください。'); return; }
+    if (!e.editable) { openNote('見るだけの予定です', '祝日・誕生日などの読むだけの予定か、日をまたぐ予定です。Google カレンダーで直してください。'); return; }
+    function one() {
+      openEventForm(e.series ? 'この回だけ直す' : '予定を直す', e,
+        function (next) { store.change(e.key, next); applied(); },
+        function () { store.remove(e.key); applied(); },
+        {deleteNote: e.series ? 'この回だけが' : 'この予定が'});
+    }
+    if (!e.series) { one(); return; }
+    // くり返しの予定は、まず範囲を選ぶ。
+    openDialog('くり返しの予定です', [el('p', {text: '「' + e.title + '」のどこを変えますか？'})], [
+      {label: 'この回だけ', kind: 'btn', run: function () { setTimeout(one, 0); }},
+      {label: 'すべての回', run: function () {
+        setTimeout(function () {
+          openEventForm('すべての回を直す', e,
+            function (next) { store.change(e.key, next, {seriesKey: e.seriesKey}); applied(); },
+            function () { store.remove(e.key, {seriesKey: e.seriesKey}); applied(); },
+            {lockDate: true, deleteNote: 'すべての回が'});
+        }, 0);
+      }}]);
   }
 
   function planView() {

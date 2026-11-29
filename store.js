@@ -97,7 +97,11 @@ function createStore(env) {
       }
     },
     add: {plan: true, fields: function (it) { return {events: it.events}; }},
-    update: {plan: true, fields: function (it) { return {eventKey: it.eventKey, event: it.event}; }},
+    update: {plan: true, fields: function (it) {
+      var f = {eventKey: it.eventKey, event: it.event};
+      if (it.series) f.series = true; // くり返しの「すべての回」
+      return f;
+    }},
     delete: {plan: true, fields: function (it) { return {eventKey: it.eventKey}; }},
     setPresets: {fields: function (it) { return {presets: it.presets}; }}
   };
@@ -176,8 +180,10 @@ function createStore(env) {
 
   function eventOf(d) {
     var c = d.candidates ? d.candidates[d.chosen] : null;
-    return c ? {title: d.title, date: c.date, start: c.start, end: c.end, allDay: false, location: d.location || ''}
-             : {title: d.title, date: d.date, start: d.start, end: d.end, allDay: !!d.allDay, location: d.location || ''};
+    var ev = c ? {title: d.title, date: c.date, start: c.start, end: c.end, allDay: false, location: d.location || ''}
+               : {title: d.title, date: d.date, start: d.start, end: d.end, allDay: !!d.allDay, location: d.location || ''};
+    if (d.repeat) { ev.repeat = d.repeat; ev.until = d.until || ''; }
+    return ev;
   }
 
   // そろった下書きだけを、1回の登録として送信待ちへ移す。移した件数を返す。
@@ -196,14 +202,26 @@ function createStore(env) {
     return go.length;
   }
 
-  function change(key, ev) {
-    enqueue({kind: 'update', id: env.uuid(), eventKey: key, event: ev});
-    write('events', sortEvents((savedEvents() || []).map(function (x) { return x.key === key ? Object.assign({}, x, ev) : x; })));
+  // opts.seriesKey を渡すと、くり返しの予定の「すべての回」を対象にする。
+  // その時は日付を変えず、題名・時刻・場所だけを全部の回に当てる。
+  function change(key, ev, opts) {
+    var seriesKey = opts && opts.seriesKey;
+    var item = {kind: 'update', id: env.uuid(), eventKey: seriesKey || key, event: ev};
+    if (seriesKey) item.series = true;
+    enqueue(item);
+    write('events', sortEvents((savedEvents() || []).map(function (x) {
+      if (seriesKey) {
+        return x.seriesKey === seriesKey
+          ? Object.assign({}, x, {title: ev.title, start: ev.start, end: ev.end, allDay: ev.allDay, location: ev.location}) : x;
+      }
+      return x.key === key ? Object.assign({}, x, ev) : x;
+    })));
   }
 
-  function remove(key) {
-    enqueue({kind: 'delete', id: env.uuid(), eventKey: key});
-    write('events', (savedEvents() || []).filter(function (x) { return x.key !== key; }));
+  function remove(key, opts) {
+    var seriesKey = opts && opts.seriesKey;
+    enqueue({kind: 'delete', id: env.uuid(), eventKey: seriesKey || key});
+    write('events', (savedEvents() || []).filter(function (x) { return seriesKey ? x.seriesKey !== seriesKey : x.key !== key; }));
   }
 
   // 同じ日の、時刻が重なる予定の題名。終日の予定は重なりに数えない。
