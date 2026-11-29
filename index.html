@@ -164,6 +164,46 @@ dialog.dlg::backdrop{background:rgba(0,0,0,.45)}
 .wk label{margin:0;display:flex;flex-direction:column;gap:2px;font-size:13px;color:var(--sub)}
 .wk input{width:100%}
 dialog.dlg{max-height:90vh;overflow:auto}
+/* 家計簿 */
+.money label,.money .flabel{display:block;font-size:14px;color:var(--sub);margin:12px 0 4px}
+.money select,.money input[type=date],.money input[type=text],.dlg input[type=text],.dlg select{width:100%;min-height:44px;padding:6px 10px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--text);font-size:16px}
+.seg{display:flex;border:1px solid var(--line);border-radius:10px;overflow:hidden}
+.seg button{flex:1;min-height:40px;border:0;background:var(--bg);color:var(--text);font-size:15px}
+.seg button+button{border-left:1px solid var(--line)}
+.seg button[aria-pressed=true]{background:var(--accent);color:var(--accent-text);font-weight:700}
+.yenrow{display:flex;align-items:baseline;gap:6px;margin-top:12px}
+.yenrow span{font-size:18px;color:var(--sub)}
+.money input.yen{flex:1;font-size:30px;font-weight:700;text-align:right;min-height:56px;font-variant-numeric:tabular-nums}
+.chips{display:flex;flex-wrap:wrap;gap:6px}
+.chip{min-height:40px;padding:0 12px;border:1px solid var(--line);border-radius:20px;background:var(--bg);color:var(--text);font-size:15px}
+.chip[aria-pressed=true]{background:var(--accent);color:var(--accent-text);border-color:var(--accent);font-weight:700}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:8px;align-items:end}
+.two label{margin:0}
+.mrow{display:flex;width:100%;justify-content:space-between;align-items:center;gap:10px;padding:9px 0;border:0;border-top:1px solid var(--line);background:none;color:var(--text);text-align:left;font-size:16px}
+.mrow .lock{display:block;font-size:12px;color:var(--sub)}
+.mamt{font-variant-numeric:tabular-nums;font-weight:600;white-space:nowrap}
+.mamt.plus{color:var(--done)}
+.mnav{display:flex;align-items:center;justify-content:space-between;margin:10px 0 4px}
+.nav[disabled]{opacity:.35}
+.mtotal{margin:4px 0;display:flex;align-items:baseline;justify-content:space-between;gap:8px}
+.mtotal>span:first-child{font-size:26px;font-weight:700;font-variant-numeric:tabular-nums}
+.mtotal .lock{font-size:13px;color:var(--sub)}
+.brow{padding:8px 0;border-top:1px solid var(--line)}
+.bhead{display:flex;justify-content:space-between;gap:8px;font-size:15px;font-variant-numeric:tabular-nums}
+.bar{position:relative;height:10px;border-radius:5px;background:var(--soft);margin-top:5px}
+.bar .fill{position:absolute;left:0;top:0;bottom:0;border-radius:5px;background:var(--accent)}
+.bar .fill.over{background:var(--warn)}
+.bar .mark{position:absolute;top:-3px;bottom:-3px;width:2px;background:var(--text)}
+.brow .lock,.bill .lock{display:block;margin:4px 0 0;font-size:13px;color:var(--sub)}
+.arow strong{white-space:nowrap}
+.dlg p.lock{margin:8px 0 0;font-size:13px;color:var(--sub)}
+.arow{display:flex;justify-content:space-between;align-items:baseline;gap:10px;padding:8px 0;border-top:1px solid var(--line);font-variant-numeric:tabular-nums}
+.arow .lock{display:block;font-size:12px;color:var(--sub)}
+.arow.sum{font-weight:700}
+.arow.sum strong{font-size:18px}
+.neg{color:var(--warn)}
+.bill{padding:8px 0;border-top:1px solid var(--line)}
+.bill.short .bhead{color:var(--warn)}
 </style>
 </head>
 <body>

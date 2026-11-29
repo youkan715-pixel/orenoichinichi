@@ -105,7 +105,9 @@ function createStore(env) {
     delete: {plan: true, fields: function (it) { return {eventKey: it.eventKey}; }},
     setPresets: {fields: function (it) { return {presets: it.presets}; }},
     tick: {fields: function (it) { return {date: it.date, blockId: it.blockId, on: it.on}; }},
-    review: {fields: function (it) { return {date: it.date, actual: it.actual, memo: it.memo}; }}
+    review: {fields: function (it) { return {date: it.date, actual: it.actual, memo: it.memo}; }},
+    entry: {fields: function (it) { return {entry: it.entry}; }, ok: function (it, r) { if (r.data) write('ledger', r.data); }},
+    delEntry: {fields: function (it) { return {id: it.entryId}; }, ok: function (it, r) { if (r.data) write('ledger', r.data); }}
   };
 
   // 送信待ちを古い順に送る。送れた件数を返す。
@@ -205,6 +207,45 @@ function createStore(env) {
     if (!r || !r.ok) return {ok: false, error: (r && r.error) || 'offline'};
     write('settings', cfg);
     return {ok: true};
+  }
+
+  // ---------- 家計簿 ----------
+
+  function entryOps() { return outbox().filter(function (x) { return x.kind === 'entry' || x.kind === 'delEntry'; }); }
+
+  // まだ送っていない記録を、保存済みの一覧に重ねる。資産のまとめ（view）は、送れてから新しくなる。
+  function overlayLedger(d) {
+    if (!d) return null;
+    var out = Object.assign({}, d, {entries: d.entries.slice()}), ops = entryOps();
+    ops.forEach(function (x) {
+      var id = x.kind === 'entry' ? x.entry.id : x.entryId;
+      out.entries = out.entries.filter(function (e) { return e.id !== id; });
+      if (x.kind === 'entry') out.entries.unshift(x.entry);
+    });
+    out.entries.sort(function (a, b) { return a.date < b.date ? 1 : a.date > b.date ? -1 : 0; });
+    out.pending = ops.length;
+    return out;
+  }
+
+  async function ledger() {
+    await flush();
+    var r = await fetchSaved('ledger', {}, 'ledger', 'data');
+    if (r.data) r.data = overlayLedger(r.data);
+    return r;
+  }
+
+  function sameEntry(id) { return function (x) { return (x.kind === 'entry' && x.entry.id === id) || (x.kind === 'delEntry' && x.entryId === id); }; }
+  function addEntry(e) { replaceQueued(sameEntry(e.id), {kind: 'entry', id: env.uuid(), entry: e}); }
+  function delEntry(id) { replaceQueued(sameEntry(id), {kind: 'delEntry', id: env.uuid(), entryId: id}); }
+
+  // 家計簿の設定（勘定・固定費）は、つながっている時だけ保存する。
+  async function saveLedger(cfg) {
+    if (!config()) return {ok: false, error: 'config'};
+    var r;
+    try { r = await call('setLedger', {ledger: cfg}); } catch (e) { return {ok: false, error: 'offline'}; }
+    if (!r || !r.ok) return {ok: false, error: (r && r.error) || 'offline'};
+    write('ledger', r.data);
+    return {ok: true, data: overlayLedger(r.data)};
   }
 
   // ---------- 予定 ----------
@@ -317,6 +358,12 @@ function createStore(env) {
   }
 
   return {
+    ledger: ledger,
+    savedLedger: function () { return overlayLedger(read('ledger')); },
+    pref: function (name, value) { if (value === undefined) return read('pref:' + name); write('pref:' + name, value); },
+    addEntry: addEntry,
+    delEntry: delEntry,
+    saveLedger: saveLedger,
     config: config,
     setConfig: function (c) { write('config', {url: String(c.url || '').trim(), key: String(c.key || '').trim()}); },
     today: today,
@@ -353,6 +400,28 @@ function createStore(env) {
     saveSettings: saveSettings
   };
 }
+
+// 期間 [from, to] に使った額を費目ごとに（返金は引く）。収入の合計も。
+createStore.spend = function (entries, accounts, from, to) {
+  var type = {}, name = {}, budget = {}, amt = {}, income = 0;
+  accounts.forEach(function (a) { type[a.id] = a.type; name[a.id] = a.name; budget[a.id] = a.budget || 0; });
+  entries.forEach(function (e) {
+    if (e.date < from || e.date > to) return;
+    if (type[e.debit] === 'expense') amt[e.debit] = (amt[e.debit] || 0) + e.amount;
+    if (type[e.credit] === 'expense') amt[e.credit] = (amt[e.credit] || 0) - e.amount;
+    if (type[e.credit] === 'income') income += e.amount;
+  });
+  var cats = Object.keys(amt).filter(function (id) { return amt[id] > 0; })
+    .map(function (id) { return {id: id, name: name[id], amount: amt[id], budget: budget[id]}; })
+    .sort(function (a, b) { return b.amount - a.amount; });
+  return {total: cats.reduce(function (s, c) { return s + c.amount; }, 0), income: income, cats: cats};
+};
+
+// その日を含む週の月曜日。
+createStore.weekStart = function (date) {
+  var t = Date.parse(date + 'T00:00:00Z'), wd = new Date(t).getUTCDay();
+  return new Date(t - ((wd + 6) % 7) * 86400e3).toISOString().slice(0, 10);
+};
 
 // 長いタスクの終わる見込み。from の日から、曜日ごとの分（日曜が0番）を足して left 分に届く日。
 // short は until までに足りない分（until がなければ 0）。365日×3 で届かなければ finish は ''。

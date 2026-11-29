@@ -1,5 +1,5 @@
 // オフライン対応。まず保存済みを返し、裏で新しい版を取りに行く。
-const CACHE = 'daily-v7';
+const CACHE = 'daily-v8';
 const FILES = ['./', 'index.html', 'app.js', 'store.js', 'manifest.json', 'icon.svg', 'icon.png'];
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES)).then(() => self.skipWaiting()));

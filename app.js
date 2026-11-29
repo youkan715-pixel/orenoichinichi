@@ -44,7 +44,11 @@
     dayNote: '',
     reviewDraft: {},  // 書きかけのふりかえり
     settings: store.savedSettings(),
-    settingsFrom: null
+    settingsFrom: null,
+    money: {data: store.savedLedger(), from: null, error: null, loading: false},   // 家計簿
+    moneyDraft: null,   // 書きかけの記録
+    moneyPeriod: null,  // グラフの期間
+    moneyMore: false
   };
   var loadToken = 0;
 
@@ -814,6 +818,10 @@
       state.settingsFrom = r.from || null;
       if (state.tab === 'settings' && !dlg && !state.typing) render();
     });
+    store.ledger().then(function (r) {   // 家計簿の設定も、新しいものを取っておく
+      if (r.data) state.money = {data: r.data, from: r.from || null, error: null, loading: false};
+      if (state.tab === 'settings' && !dlg && !state.typing) render();
+    });
   }
 
   function timeInput(id, value, label) {
@@ -1027,6 +1035,464 @@
     return frag;
   }
 
+  // ---------- 家計簿 ----------
+
+  var KIND_LABELS = [['out', '支出'], ['in', '収入'], ['move', '振替']];
+
+  function yen(n) { return (n < 0 ? '−' : '') + Math.abs(n).toLocaleString('ja-JP') + '円'; }
+
+  function loadMoney() {
+    state.money = {data: store.savedLedger(), from: null, error: null, loading: true};
+    render();
+    return store.ledger().then(function (r) {
+      state.money = {data: r.data || state.money.data, from: r.from || null, error: r.data ? null : r.error, loading: false};
+      if (state.tab === 'money' && !dlg) render();
+    });
+  }
+
+  function moneyAccounts(type) {
+    var d = state.money.data;
+    return d ? d.config.accounts.filter(function (a) { return a.type === type && !a.hidden; }) : [];
+  }
+  function accountName(id) {
+    if (id === 'equity') return '元入金';
+    var a = state.money.data && state.money.data.config.accounts.filter(function (x) { return x.id === id; })[0];
+    return a ? a.name : '（消した勘定）';
+  }
+  function accountType(id) {
+    var a = state.money.data && state.money.data.config.accounts.filter(function (x) { return x.id === id; })[0];
+    return a ? a.type : id === 'equity' ? 'equity' : '';
+  }
+
+  function selectOf(id, label, list, value) {
+    var s = el('select', {id: id, 'aria-label': label});
+    list.forEach(function (a) {
+      var o = el('option', {value: a.id, text: a.name + (a.type === 'card' ? '（カード）' : '')});
+      if (a.id === value) o.selected = true;
+      s.appendChild(o);
+    });
+    return s;
+  }
+
+  // 金額の欄。全角の数字やカンマも受け付ける。
+  function readYen(text) {
+    var t = String(text || '').replace(/[０-９]/g, function (c) { return String.fromCharCode(c.charCodeAt(0) - 0xFEE0); }).replace(/[,，円\s]/g, '');
+    if (!/^\d{1,9}$/.test(t)) return null;
+    var n = Number(t);
+    return n >= 1 && n <= 100000000 ? n : null;
+  }
+
+  function moneyDraft() {
+    var d = state.moneyDraft;
+    if (!d) d = state.moneyDraft = {kind: 'out', amount: '', cat: '', pay: store.pref('pay') || '', inCat: '', to: store.pref('to') || '', from: '', moveTo: '', date: '', memo: '', note: ''};
+    return d;
+  }
+
+  function entryCard() {
+    var d = moneyDraft(), c = card('記録する'), today = store.today();
+    var seg = el('div', {class: 'seg', role: 'group', 'aria-label': '記録の種類'});
+    KIND_LABELS.forEach(function (k) {
+      seg.appendChild(el('button', {type: 'button', 'aria-pressed': d.kind === k[0] ? 'true' : 'false', text: k[1], onclick: function () { d.kind = k[0]; d.note = ''; render(); }}));
+    });
+    c.appendChild(seg);
+    var amount = el('input', {type: 'text', inputmode: 'numeric', class: 'yen', 'aria-label': '金額', placeholder: '0', autocomplete: 'off',
+      oninput: function () { d.amount = amount.value; }});
+    amount.value = d.amount;
+    c.appendChild(el('div', {class: 'yenrow'}, amount, el('span', {text: '円'})));
+
+    function chips(list, key) {
+      var box = el('div', {class: 'chips', role: 'group'});
+      if (!list.some(function (a) { return a.id === d[key]; })) d[key] = '';
+      list.forEach(function (a) {
+        box.appendChild(el('button', {type: 'button', class: 'chip', 'aria-pressed': d[key] === a.id ? 'true' : 'false', text: a.name,
+          onclick: function () { d[key] = a.id; render(); }}));
+      });
+      return box;
+    }
+    var payList = moneyAccounts('asset').concat(moneyAccounts('card')), assets = moneyAccounts('asset');
+    if (d.kind === 'out') {
+      c.appendChild(el('span', {class: 'flabel', text: '何に'}));
+      c.appendChild(chips(moneyAccounts('expense'), 'cat'));
+      if (!payList.some(function (a) { return a.id === d.pay; })) d.pay = payList.length ? payList[0].id : '';
+      var pay = selectOf('mo-pay', '払い方', payList, d.pay);
+      pay.addEventListener('change', function () { d.pay = pay.value; });
+      c.appendChild(el('label', {for: 'mo-pay', text: '払い方'})); c.appendChild(pay);
+    } else if (d.kind === 'in') {
+      c.appendChild(el('span', {class: 'flabel', text: '何の収入'}));
+      c.appendChild(chips(moneyAccounts('income'), 'inCat'));
+      if (!assets.some(function (a) { return a.id === d.to; })) d.to = assets.length ? assets[0].id : '';
+      var to = selectOf('mo-to', '入れた先', assets, d.to);
+      to.addEventListener('change', function () { d.to = to.value; });
+      c.appendChild(el('label', {for: 'mo-to', text: '入れた先'})); c.appendChild(to);
+    } else {
+      if (!assets.some(function (a) { return a.id === d.from; })) d.from = assets.length ? assets[0].id : '';
+      if (!payList.some(function (a) { return a.id === d.moveTo; }) || d.moveTo === d.from) d.moveTo = (payList.filter(function (a) { return a.id !== d.from; })[0] || {}).id || '';
+      var from = selectOf('mo-from', '出した所', assets, d.from), mto = selectOf('mo-mto', '入れた所', payList, d.moveTo);
+      from.addEventListener('change', function () { d.from = from.value; });
+      mto.addEventListener('change', function () { d.moveTo = mto.value; });
+      c.appendChild(el('label', {for: 'mo-from', text: '出した所'})); c.appendChild(from);
+      c.appendChild(el('label', {for: 'mo-mto', text: '入れた所（カードを選ぶと、カードの支払い）'})); c.appendChild(mto);
+    }
+    var date = el('input', {type: 'date', id: 'mo-date', max: shiftDate(today, 366)});
+    date.value = d.date || today;
+    date.addEventListener('change', function () { d.date = date.value; });
+    var memo = el('input', {type: 'text', id: 'mo-memo', maxlength: '100', autocomplete: 'off', placeholder: '例：スーパー', 'aria-label': 'メモ',
+      oninput: function () { d.memo = memo.value; }});
+    memo.value = d.memo;
+    c.appendChild(el('div', {class: 'two'}, el('label', null, el('span', {class: 'flabel', text: '日付'}), date), el('label', null, el('span', {class: 'flabel', text: 'メモ（なくてもよい）'}), memo)));
+    var note = el('p', {class: d.note && d.note.charAt(0) === '!' ? 'warnline' : 'status', role: 'status', text: d.note.replace(/^!/, '')});
+    c.appendChild(el('button', {type: 'button', class: 'btn wide', text: '記録する', onclick: function () {
+      var n = readYen(d.amount), debit, credit;
+      if (n === null) { d.note = '!金額を、1円以上の数字で入れてください'; render(); return; }
+      if (d.kind === 'out') { debit = d.cat; credit = d.pay; if (!debit) { d.note = '!何に使ったかを選んでください'; render(); return; } }
+      if (d.kind === 'in') { debit = d.to; credit = d.inCat; if (!credit) { d.note = '!何の収入かを選んでください'; render(); return; } }
+      if (d.kind === 'move') { debit = d.moveTo; credit = d.from; }
+      if (!debit || !credit || debit === credit) { d.note = '!出した所と入れた所を、別々に選んでください'; render(); return; }
+      store.addEntry({id: newId(), date: d.date || today, debit: debit, credit: credit, amount: n, memo: d.memo.trim()});
+      if (d.kind === 'out') store.pref('pay', d.pay);
+      if (d.kind === 'in') store.pref('to', d.to);
+      d.note = accountName(d.kind === 'out' ? d.cat : d.kind === 'in' ? d.inCat : d.moveTo) + ' ' + yen(n) + ' を記録しました';
+      d.amount = ''; d.memo = ''; d.cat = ''; d.inCat = '';
+      state.money.data = store.savedLedger();
+      render();
+      store.flush().then(function () { state.money.data = store.savedLedger(); if (state.tab === 'money' && !dlg) render(); });
+    }}));
+    c.appendChild(note);
+    return c;
+  }
+
+  // 1件の記録の見出し。支出なら費目、収入なら項目、振替なら「出した所 → 入れた所」。
+  function entryLine(e) {
+    var dt = accountType(e.debit), ct = accountType(e.credit);
+    if (dt === 'expense') return {what: accountName(e.debit), how: accountName(e.credit), sign: -1};
+    if (ct === 'income') return {what: accountName(e.credit), how: accountName(e.debit) + 'へ', sign: 1};
+    if (ct === 'expense') return {what: accountName(e.credit) + '（返金）', how: accountName(e.debit) + 'へ', sign: 1};
+    if (e.credit === 'equity') return {what: '使い始めの残高', how: accountName(e.debit), sign: 0};
+    if (e.debit === 'equity') return {what: 'カードの未払い（使い始め）', how: accountName(e.credit), sign: 0};
+    return {what: accountName(e.credit) + ' → ' + accountName(e.debit), how: dt === 'card' ? 'カードの支払い' : '振替', sign: 0};
+  }
+
+  function recentCard(data) {
+    var c = card('最近の記録'), list = data.entries.filter(function (e) { return e.date <= store.today(); }).slice(0, state.moneyMore ? 60 : 12);
+    var soon = data.entries.filter(function (e) { return e.date > store.today(); });
+    if (!data.entries.length) c.appendChild(el('p', {class: 'none', text: 'まだ記録がありません'}));
+    var last = '';
+    soon.concat(list).forEach(function (e) {
+      if (e.date !== last) { c.appendChild(el('p', {class: 'daylbl', text: dayLabel(e.date) + (e.date > store.today() ? '（これから）' : '')})); last = e.date; }
+      var l = entryLine(e);
+      c.appendChild(el('button', {type: 'button', class: 'mrow', 'aria-label': dayLabel(e.date) + ' ' + l.what + ' ' + yen(e.amount) + ' を直す', onclick: function () { openEntryForm(e); }},
+        el('span', {class: 'mwhat'}, l.what, el('span', {class: 'lock', text: [l.how, e.memo, e.auto ? '自動' : ''].filter(Boolean).join('・')})),
+        el('span', {class: 'mamt' + (l.sign < 0 ? ' minus' : l.sign > 0 ? ' plus' : ''), text: (l.sign < 0 ? '−' : l.sign > 0 ? '+' : '') + e.amount.toLocaleString('ja-JP')})));
+    });
+    if (!state.moneyMore && data.entries.length > 12) c.appendChild(el('button', {type: 'button', class: 'btn2 wide', text: 'もっと見る', onclick: function () { state.moneyMore = true; render(); }}));
+    return c;
+  }
+
+  function openEntryForm(e) {
+    var accts = state.money.data.config.accounts.filter(function (a) { return !a.hidden || a.id === e.debit || a.id === e.credit; });
+    if (e.debit === 'equity' || e.credit === 'equity') accts = accts.concat([{id: 'equity', name: '元入金', type: 'equity'}]);
+    var amount = el('input', {type: 'text', inputmode: 'numeric', id: 'me-amt'}); amount.value = String(e.amount);
+    var date = el('input', {type: 'date', id: 'me-date'}); date.value = e.date;
+    var debit = selectOf('me-debit', '増えた側（使い道・入れた先）', accts, e.debit), credit = selectOf('me-credit', '出どころ', accts, e.credit);
+    var memo = el('input', {type: 'text', id: 'me-memo', maxlength: '100'}); memo.value = e.memo || '';
+    var armed = false;
+    openDialog('記録を直す', [
+      el('label', {for: 'me-amt', text: '金額（円）'}), amount,
+      el('label', {for: 'me-date', text: '日付'}), date,
+      el('label', {for: 'me-debit', text: '使い道・入れた先'}), debit,
+      el('label', {for: 'me-credit', text: '払い方・出どころ'}), credit,
+      el('label', {for: 'me-memo', text: 'メモ'}), memo,
+      e.auto ? el('p', {class: 'status', text: '自動で記録したものです。金額を直すと、直した額のまま残ります。'}) : null
+    ], [{label: '決定', kind: 'btn', run: function () {
+      var n = readYen(amount.value);
+      if (n === null) return '金額を、1円以上の数字で入れてください';
+      if (debit.value === credit.value) return '使い道と出どころを、別々に選んでください';
+      if (!date.value) return '日付を入れてください';
+      var next = Object.assign({}, e, {amount: n, date: date.value, debit: debit.value, credit: credit.value, memo: memo.value.trim()});
+      if (accountType(next.credit) !== 'card') delete next.due;
+      store.addEntry(next); afterMoneyChange();
+    }}, {label: '消す', kind: 'btn danger', run: function () {
+      if (!armed) { armed = true; return 'もう一度「消す」を押すと、この記録が消えます'; }
+      store.delEntry(e.id); afterMoneyChange();
+    }}]);
+  }
+
+  function afterMoneyChange() {
+    state.money.data = store.savedLedger();
+    render();
+    store.flush().then(function () { state.money.data = store.savedLedger(); if (state.tab === 'money' && !dlg) render(); });
+  }
+
+  function monthStart(date) { return date.slice(0, 8) + '01'; }
+  function monthEnd(date) {
+    var y = Number(date.slice(0, 4)), m = Number(date.slice(5, 7));
+    return new Date(Date.UTC(y, m, 0)).toISOString().slice(0, 10);
+  }
+  function shiftMonth(date, k) {
+    var y = Number(date.slice(0, 4)), m = Number(date.slice(5, 7)) - 1 + k;
+    return new Date(Date.UTC(y, m, 1)).toISOString().slice(0, 10);
+  }
+
+  function chartCard(data) {
+    var p = state.moneyPeriod || (state.moneyPeriod = {mode: 'week', at: store.today()});
+    var week = p.mode === 'week';
+    var from = week ? createStore.weekStart(p.at) : monthStart(p.at), to = week ? shiftDate(from, 6) : monthEnd(p.at);
+    var prevFrom = week ? shiftDate(from, -7) : shiftMonth(from, -1), prevTo = week ? shiftDate(from, -1) : monthEnd(prevFrom);
+    var accts = data.config.accounts, s = createStore.spend(data.entries, accts, from, to), prev = createStore.spend(data.entries, accts, prevFrom, prevTo);
+    var c = card('使ったお金');
+    var seg = el('div', {class: 'seg', role: 'group', 'aria-label': '期間'});
+    [['week', '週'], ['month', '月']].forEach(function (m) {
+      seg.appendChild(el('button', {type: 'button', 'aria-pressed': p.mode === m[0] ? 'true' : 'false', text: m[1], onclick: function () { p.mode = m[0]; p.at = store.today(); render(); }}));
+    });
+    c.appendChild(seg);
+    var label = week ? dayLabel(from) + '〜' + dayLabel(to) : Number(from.slice(0, 4)) + '年' + Number(from.slice(5, 7)) + '月';
+    var isNow = store.today() >= from && store.today() <= to;
+    c.appendChild(el('div', {class: 'mnav'},
+      el('button', {type: 'button', class: 'nav', 'aria-label': week ? '前の週' : '前の月', text: '‹', onclick: function () { p.at = prevFrom; render(); }}),
+      el('strong', {text: label}),
+      el('button', {type: 'button', class: 'nav', 'aria-label': week ? '次の週' : '次の月', text: '›', disabled: isNow, onclick: function () { p.at = week ? shiftDate(from, 7) : shiftMonth(from, 1); render(); }})));
+    var diff = s.total - prev.total;
+    c.appendChild(el('p', {class: 'mtotal'}, el('span', {text: yen(s.total)}),
+      el('span', {class: 'lock', text: (week ? '前の週' : '前の月') + 'より ' + (diff === 0 ? '同じ' : (diff > 0 ? '+' : '−') + Math.abs(diff).toLocaleString('ja-JP') + '円')})));
+    if (!week) c.appendChild(el('p', {class: 'status', text: '収入 ' + yen(s.income) + '　収支 ' + (s.income - s.total >= 0 ? '+' : '') + yen(s.income - s.total)}));
+    if (!s.cats.length) c.appendChild(el('p', {class: 'none', text: 'この期間の支出はありません'}));
+    var max = s.cats.reduce(function (m, x) { return Math.max(m, x.amount, week ? 0 : x.budget); }, 1);
+    s.cats.forEach(function (x) {
+      var over = !week && x.budget > 0 && x.amount > x.budget;
+      var bar = el('div', {class: 'bar'}, el('span', {class: 'fill' + (over ? ' over' : ''), style: 'width:' + Math.max(2, Math.round(x.amount / max * 100)) + '%'}));
+      if (!week && x.budget > 0) bar.appendChild(el('span', {class: 'mark', style: 'left:' + Math.round(x.budget / max * 100) + '%', title: '予算'}));
+      c.appendChild(el('div', {class: 'brow'},
+        el('div', {class: 'bhead'}, el('span', {text: x.name}), el('span', {text: yen(x.amount) + ' ' + Math.round(x.amount / s.total * 100) + '%'})),
+        bar,
+        !week && x.budget > 0 ? el('p', {class: over ? 'warnline' : 'lock', text: '予算 ' + yen(x.budget) + (over ? '・' + yen(x.amount - x.budget) + ' 超えています' : '・残り ' + yen(x.budget - x.amount))}) : null));
+    });
+    if (!week) {
+      var spent = {};
+      s.cats.forEach(function (x) { spent[x.id] = x.amount; });
+      var idle = accts.filter(function (a) { return a.type === 'expense' && a.budget > 0 && !spent[a.id]; });
+      idle.forEach(function (a) { c.appendChild(el('p', {class: 'lock', text: a.name + '：まだ使っていません（予算 ' + yen(a.budget) + '）'})); });
+    }
+    return c;
+  }
+
+  function assetCard(data) {
+    var v = data.view, c = card('今の資産');
+    if (data.pending) c.appendChild(el('p', {class: 'status', text: '送っていない記録が ' + data.pending + '件あります。資産は、送れてから新しくなります。'}));
+    v.assets.forEach(function (a) {
+      c.appendChild(el('div', {class: 'arow'}, el('span', {text: a.name}), el('strong', {class: a.balance < 0 ? 'neg' : '', text: yen(a.balance)})));
+    });
+    c.appendChild(el('div', {class: 'arow sum'}, el('span', {text: '資産の合計（引き落とし前）'}), el('strong', {text: yen(v.total)})));
+    v.cards.forEach(function (k) {
+      c.appendChild(el('div', {class: 'arow'}, el('span', null, k.name, el('span', {class: 'lock', text: k.next ? '次の引き落とし ' + dayLabel(k.next.due) + ' ' + yen(k.next.amount) : 'これからの引き落としはありません'})),
+        el('strong', {text: k.unpaid ? '未払い ' + yen(k.unpaid) : '未払いなし'})));
+    });
+    if (v.cards.length) c.appendChild(el('div', {class: 'arow sum'}, el('span', {text: 'カードを全部払ったあと'}), el('strong', {class: v.net < 0 ? 'neg' : '', text: yen(v.net)})));
+    if (v.bills.length) {
+      c.appendChild(el('p', {class: 'daylbl', text: 'これからの引き落とし'}));
+      v.bills.forEach(function (b) {
+        c.appendChild(el('div', {class: 'bill' + (b.short ? ' short' : '')},
+          el('div', {class: 'bhead'}, el('span', {text: dayLabel(b.due) + ' ' + b.name}), el('strong', {text: yen(b.amount)})),
+          b.before === null ? el('p', {class: 'lock', text: '引き落とし口座が決まっていません（設定で選べます）'})
+            : el('p', {class: 'lock', text: b.fromName + '：引き落とし前 ' + yen(b.before) + ' → 後 ' + yen(b.after)}),
+          b.short ? el('p', {class: 'warnline', text: yen(b.short) + ' 足りません。それまでに入れておいてください'}) : null));
+      });
+    }
+    if (!v.assets.length) c.appendChild(el('p', {class: 'none', text: '設定で、口座と今の残高を入れてください'}));
+    return c;
+  }
+
+  function moneyView() {
+    var frag = el('div', {class: 'money'}), m = state.money;
+    frag.appendChild(el('div', {class: 'head'}, el('h1', {text: '家計簿'})));
+    if (!store.config()) { frag.appendChild(el('p', {class: 'msg', text: MESSAGES.config})); return frag; }
+    if (!m.data) { frag.appendChild(el('p', {class: 'msg', text: m.loading ? '読み込み中…' : m.error === 'auth' ? MESSAGES.auth : MESSAGES.offline})); return frag; }
+    if (m.from === 'cache') frag.appendChild(el('span', {class: 'badge', text: '電波がないため、保存済みを表示中（記録はできます）'}));
+    var hasStart = m.data.entries.some(function (e) { return e.credit === 'equity' || e.debit === 'equity'; });
+    if (!hasStart) frag.appendChild(card('はじめに', el('p', {text: '「設定」の家計簿で、口座・現金の今の残高と、カード（締め日・引き落とし日・引き落とし口座）を入れてください。そこから資産を数えます。'}),
+      el('button', {type: 'button', class: 'btn2 wide', text: '設定を開く', onclick: function () { state.tab = 'settings'; render(); loadSettings(); }})));
+    frag.appendChild(entryCard());
+    frag.appendChild(chartCard(m.data));
+    frag.appendChild(recentCard(m.data));
+    frag.appendChild(assetCard(m.data));
+    return frag;
+  }
+
+  // ---------- 設定：家計簿 ----------
+
+  // 設定を書きかえて保存する。fn(cfg) で書きかえ、then(data) があれば保存後に呼ぶ。
+  function changeLedger(fn, then) {
+    var base = state.money.data;
+    if (!base) { openNote('保存できません', '電波のある所で、家計簿のページを一度開いてください。'); return; }
+    var cfg = JSON.parse(JSON.stringify(base.config));
+    fn(cfg);
+    store.saveLedger(cfg).then(function (r) {
+      if (!r.ok) {
+        openNote('保存できません', r.error === 'used' ? 'この勘定は記録に使っているので消せません。「使わない（隠す）」に印を付けてください。'
+          : r.error === 'bad' ? '入れた内容に、使えない所があります。' : '電波のある所で、もう一度やってください。');
+        return;
+      }
+      state.money.data = r.data;
+      if (then) then();
+      render();
+    });
+  }
+
+  // 使い始めの残高（id: op-勘定、op2-カード）を、入れた額にそろえる。0 なら消す。
+  function setOpening(id, acct, amount, isCard, due) {
+    var old = state.money.data.entries.filter(function (e) { return e.id === id; })[0];
+    if (!amount) { if (old) store.delEntry(id); return; }
+    var e = isCard ? {id: id, date: store.today(), debit: 'equity', credit: acct, amount: amount, memo: '使い始めの未払い', due: due}
+                   : {id: id, date: old ? old.date : store.today(), debit: acct, credit: 'equity', amount: amount, memo: '使い始めの残高'};
+    if (old && isCard) e.date = old.date;
+    store.addEntry(e);
+  }
+  function openingOf(id) {
+    var e = state.money.data && state.money.data.entries.filter(function (x) { return x.id === id; })[0];
+    return e || null;
+  }
+
+  function yenInput(id, value, label) {
+    var i = el('input', {type: 'text', inputmode: 'numeric', id: id, autocomplete: 'off', 'aria-label': label, placeholder: '0'});
+    i.value = value ? String(value) : '';
+    return i;
+  }
+
+  function numSelect(id, label, from, to, value, fmt) {
+    var s = el('select', {id: id, 'aria-label': label});
+    for (var n = from; n <= to; n++) {
+      var o = el('option', {value: String(n), text: fmt ? fmt(n) : String(n)});
+      if (n === value) o.selected = true;
+      s.appendChild(o);
+    }
+    return s;
+  }
+
+  function openAccountForm(type, index) {
+    var all = state.money.data.config.accounts, list = all.filter(function (a) { return a.type === type; });
+    var init = index == null ? {id: newId(), name: '', type: type, budget: 0, close: 15, pay: 10, months: 1,
+                 from: (moneyAccounts('asset').filter(function (a) { return a.id !== 'cash'; })[0] || moneyAccounts('asset')[0] || {}).id || ''} : list[index];
+    var isNew = index == null;
+    var name = el('input', {type: 'text', id: 'ac-name', maxlength: '20', autocomplete: 'off'}); name.value = init.name;
+    var hidden = el('input', {type: 'checkbox', id: 'ac-hide'}); hidden.checked = !!init.hidden;
+    var body = [el('label', {for: 'ac-name', text: '名前'}), name], read;
+    if (type === 'asset') {
+      var op = openingOf('op-' + init.id), bal = yenInput('ac-open', op ? op.amount : 0, '使い始めた時の残高');
+      body.push(el('label', {for: 'ac-open', text: '使い始めた時の残高（円）'}), bal,
+        el('p', {class: 'lock', text: 'このあとの出入りは、記録から数えます。今の残高がずれた時は、ここを直すか「振替」で合わせてください。'}));
+      read = function () { var n = bal.value.trim() === '' ? 0 : readYen(bal.value); if (n === null) return '残高は 0 以上の数字で入れてください'; return {opening: n}; };
+    }
+    if (type === 'expense') {
+      var budget = yenInput('ac-budget', init.budget, '月の予算');
+      body.push(el('label', {for: 'ac-budget', text: '月の予算（円・なくてもよい）'}), budget);
+      read = function () { var n = budget.value.trim() === '' ? 0 : readYen(budget.value); if (n === null) return '予算は数字で入れてください'; return {budget: n}; };
+    }
+    if (type === 'card') {
+      var close = numSelect('ac-close', '締め日', 1, 31, init.close, function (n) { return n === 31 ? '月末' : n + '日'; });
+      var pay = numSelect('ac-pay', '引き落とし日', 1, 31, init.pay, function (n) { return n === 31 ? '月末' : n + '日'; });
+      var months = numSelect('ac-months', '何か月後', 1, 2, init.months, function (n) { return n === 1 ? '翌月' : '翌々月'; });
+      var assets = moneyAccounts('asset'), from = selectOf('ac-from', '引き落とし口座', assets, init.from);
+      var op1 = openingOf('op-' + init.id), op2 = openingOf('op2-' + init.id);
+      var a1 = yenInput('ac-o1', op1 ? op1.amount : 0, '次の引き落とし額'), d1 = el('input', {type: 'date', id: 'ac-d1', 'aria-label': '次の引き落とし日'});
+      var a2 = yenInput('ac-o2', op2 ? op2.amount : 0, 'その次の引き落とし額'), d2 = el('input', {type: 'date', id: 'ac-d2', 'aria-label': 'その次の引き落とし日'});
+      d1.value = op1 ? op1.due : ''; d2.value = op2 ? op2.due : '';
+      body.push(el('div', {class: 'two'}, el('label', null, el('span', {class: 'flabel', text: '締め日'}), close), el('label', null, el('span', {class: 'flabel', text: '引き落とし'}), months)),
+        el('label', {for: 'ac-pay', text: '引き落とし日（土日は次の月曜とみなします）'}), pay,
+        el('label', {for: 'ac-from', text: '引き落とし口座'}), from,
+        el('p', {class: 'flabel', text: '使い始めた時点で、もう使っていて未払いの分（明細の額）'}),
+        el('div', {class: 'two'}, a1, d1), el('div', {class: 'two'}, a2, d2),
+        el('p', {class: 'lock', text: 'このカードでのこれからの支払いは、締め日と引き落とし日から自動で引き落としの日を決めます。引き落とし日には、引き落としを自動で記録します。'}));
+      read = function () {
+        var n1 = a1.value.trim() === '' ? 0 : readYen(a1.value), n2 = a2.value.trim() === '' ? 0 : readYen(a2.value);
+        if (n1 === null || n2 === null) return '未払いの額は数字で入れてください';
+        if ((n1 && !d1.value) || (n2 && !d2.value)) return '未払いの額には、引き落とし日も入れてください';
+        if (!assets.length) return '先に、口座を足してください';
+        return {close: Number(close.value), pay: Number(pay.value), months: Number(months.value), from: from.value, o1: n1, d1: d1.value, o2: n2, d2: d2.value};
+      };
+    }
+    if (!isNew) body.push(el('label', {class: 'check'}, hidden, '使わない（隠す。これまでの記録は残る）'));
+    var labels = {asset: '口座・現金', card: 'カード', expense: '費目', income: '収入の項目'};
+    var armed = false, actions = [{label: '決定', kind: 'btn', run: function () {
+      var n = name.value.trim();
+      if (!n) return '名前を入れてください';
+      var v = read ? read() : {};
+      if (typeof v === 'string') return v;
+      var a = Object.assign({}, init, {name: n});
+      delete a.hidden; if (hidden.checked) a.hidden = true;
+      if (type === 'expense') a.budget = v.budget;
+      if (type === 'card') { a.close = v.close; a.pay = v.pay; a.months = v.months; a.from = v.from; }
+      if (type !== 'expense') delete a.budget;
+      if (type !== 'card') { delete a.close; delete a.pay; delete a.months; delete a.from; }
+      changeLedger(function (cfg) {
+        if (isNew) cfg.accounts.push(a);
+        else cfg.accounts = cfg.accounts.map(function (x) { return x.id === a.id ? a : x; });
+      }, function () {
+        if (type === 'asset') setOpening('op-' + a.id, a.id, v.opening, false);
+        if (type === 'card') { setOpening('op-' + a.id, a.id, v.o1, true, v.d1); setOpening('op2-' + a.id, a.id, v.o2, true, v.d2); }
+        if (type === 'asset' || type === 'card') afterMoneyChange();
+      });
+    }}];
+    if (!isNew) actions.push({label: '消す', kind: 'btn danger', run: function () {
+      if (!armed) { armed = true; return 'もう一度「消す」を押すと消えます。記録に使っている時は消せません（隠すにしてください）'; }
+      changeLedger(function (cfg) { cfg.accounts = cfg.accounts.filter(function (x) { return x.id !== init.id; }); });
+    }});
+    openDialog((isNew ? labels[type] + 'を足す' : labels[type] + 'を直す'), body, actions);
+  }
+
+  function openFixedForm(index) {
+    var cfg = state.money.data.config, init = index == null
+      ? {id: newId(), memo: '', amount: 0, debit: (moneyAccounts('expense')[0] || {}).id, credit: (moneyAccounts('asset')[0] || {}).id, day: 27, from: store.today(), until: ''}
+      : cfg.fixed[index];
+    var memo = el('input', {type: 'text', id: 'fx-memo', maxlength: '50', placeholder: '例：家賃'}); memo.value = init.memo;
+    var amount = yenInput('fx-amt', init.amount, '金額');
+    var debit = selectOf('fx-debit', '費目', moneyAccounts('expense'), init.debit);
+    var credit = selectOf('fx-credit', '払い方', moneyAccounts('asset').concat(moneyAccounts('card')), init.credit);
+    var day = numSelect('fx-day', '毎月の日', 1, 31, init.day, function (n) { return n === 31 ? '月末' : n + '日'; });
+    var until = el('input', {type: 'date', id: 'fx-until'}); until.value = init.until || '';
+    var armed = false, actions = [{label: '決定', kind: 'btn', run: function () {
+      var n = readYen(amount.value);
+      if (!memo.value.trim()) return '名前を入れてください';
+      if (n === null) return '金額を、1円以上の数字で入れてください';
+      var f = {id: init.id, memo: memo.value.trim(), amount: n, debit: debit.value, credit: credit.value, day: Number(day.value), from: init.from, until: until.value};
+      changeLedger(function (c) { if (index == null) c.fixed.push(f); else c.fixed[index] = f; }, function () { loadMoney(); });
+    }}];
+    if (index != null) actions.push({label: '消す', kind: 'btn danger', run: function () {
+      if (!armed) { armed = true; return 'もう一度「消す」を押すと、これからの自動の記録が止まります（これまでの記録は残ります）'; }
+      changeLedger(function (c) { c.fixed.splice(index, 1); });
+    }});
+    openDialog(index == null ? '固定費を足す' : '固定費を直す', [
+      el('label', {for: 'fx-memo', text: '名前'}), memo,
+      el('label', {for: 'fx-amt', text: '金額（円）'}), amount,
+      el('label', {for: 'fx-debit', text: '費目'}), debit,
+      el('label', {for: 'fx-credit', text: '払い方'}), credit,
+      el('label', {for: 'fx-day', text: '毎月の日'}), day,
+      el('label', {for: 'fx-until', text: 'いつまで（空なら、ずっと）'}), until,
+      el('p', {class: 'lock', text: '毎月その日の朝に、自動で記録します。足した日より前の月の分は記録しません。'})
+    ], actions);
+  }
+
+  function moneySettings() {
+    var frag = document.createDocumentFragment(), d = state.money.data;
+    if (!store.config()) return frag;
+    if (!d) { frag.appendChild(card('家計簿の設定', el('p', {class: 'none', text: '読み込み中…（電波のある所で開いてください）'}))); return frag; }
+    var accts = d.config.accounts;
+    function group(type, title, add, summary) {
+      var list = accts.filter(function (a) { return a.type === type; });
+      return listCard(title, list, summary, function (i) { openAccountForm(type, i); }, add, function (a) { return a.name + (a.hidden ? '（隠す）' : ''); });
+    }
+    var bal = {};
+    (d.view.assets || []).forEach(function (a) { bal[a.id] = a.balance; });
+    frag.appendChild(group('asset', '家計簿：口座・現金', '口座・現金を足す', function (a) { return bal[a.id] !== undefined ? '今 ' + yen(bal[a.id]) : ''; }));
+    frag.appendChild(group('card', '家計簿：カード', 'カードを足す', function (a) {
+      return (a.close === 31 ? '月末' : a.close + '日') + '締め・' + (a.months === 1 ? '翌月' : '翌々月') + (a.pay === 31 ? '月末' : a.pay + '日') + '払い・' + (a.from ? accountName(a.from) + 'から' : '口座なし');
+    }));
+    frag.appendChild(group('expense', '家計簿：費目', '費目を足す', function (a) { return a.budget ? '月の予算 ' + yen(a.budget) : ''; }));
+    frag.appendChild(group('income', '家計簿：収入の項目', '収入の項目を足す', function () { return ''; }));
+    frag.appendChild(listCard('家計簿：固定費（毎月自動で記録）', d.config.fixed, function (f) {
+      return '毎月' + (f.day === 31 ? '月末' : f.day + '日') + '・' + yen(f.amount) + '・' + accountName(f.debit) + '／' + accountName(f.credit) + (f.until ? '・' + dayLabel(f.until) + 'まで' : '');
+    }, openFixedForm, '固定費を足す', function (f) { return f.memo; }));
+    return frag;
+  }
+
   // ---------- 設定・準備中 ----------
 
   function settingsView() {
@@ -1050,6 +1516,7 @@
       el('p', {class: 'note', text: 'URL と合言葉は、このスマホの中にだけ保存されます。'})));
     frag.appendChild(card('送信待ち', el('p', {class: 'none', text: n ? n + '件（つながった時に送ります）' : 'ありません'})));
     frag.appendChild(daySettings());
+    frag.appendChild(moneySettings());
     return frag;
   }
 
@@ -1071,6 +1538,7 @@
       state.tab === 'plan' ? planView() :
       state.tab === 'schedule' ? scheduleView() :
       state.tab === 'settings' ? settingsView() :
+      state.tab === 'money' ? moneyView() :
       soonView(TABS.filter(function (t) { return t[0] === state.tab; })[0][1]));
     tabs.replaceChildren.apply(tabs, TABS.map(function (t) {
       return el('button', {type: 'button', 'aria-current': state.tab === t[0] ? 'page' : null, text: t[1],
@@ -1080,6 +1548,7 @@
           else if (t[0] === 'plan') loadPlan();
           else if (t[0] === 'schedule') loadDay();
           else if (t[0] === 'settings') { render(); loadSettings(); }
+          else if (t[0] === 'money') loadMoney();
           else render();
           window.scrollTo(0, 0);
         }});
@@ -1100,12 +1569,15 @@
     flush();
     if (state.tab === 'plan') loadEvents();
     if (state.tab === 'schedule') loadDay();
+    if (state.tab === 'money' && !dlg) loadMoney();
     // 日をまたいで開き直した時は、今日の朝刊に切り替える
     if (state.tab === 'paper' && state.paper && state.paper.date !== store.today() && state.date === state.paper.date
         && shiftDate(state.date, 1) === store.today()) { state.date = store.today(); load(); }
   });
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');
 
-  if (location.hash === '#schedule') { state.tab = 'schedule'; loadDay(); } else load();
+  if (location.hash === '#schedule') { state.tab = 'schedule'; loadDay(); }
+  else if (location.hash === '#money') { state.tab = 'money'; loadMoney(); }
+  else load();
   flush();
 })();
