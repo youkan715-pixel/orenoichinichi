@@ -698,7 +698,8 @@
       c.appendChild(el('label', {class: cls},
         el('span', {class: 'time', text: b.start + '–' + b.end}),
         el('span', {class: 'tick'}, box),
-        el('span', {class: 'what'}, b.title, b.kind === 'event' ? el('span', {class: 'lock', text: '予定'}) : el('span', {class: 'lock', text: hours(b.minutes)}))));
+        el('span', {class: 'what'}, b.title, b.kind === 'event' ? el('span', {class: 'lock', text: '予定'}) : el('span', {class: 'lock', text: hours(b.minutes)}),
+          b.note ? el('span', {class: 'note', text: b.note}) : null)));
     });
     c.appendChild(el('p', {class: s.unplaced.length ? 'warnline' : 'status',
       text: '入りきらなかったもの：' + (s.unplaced.map(function (u) { return u.title + ' ' + hours(u.minutes); }).join('、') || 'なし')}));
@@ -840,12 +841,12 @@
   function routineSummary(r) {
     var same = r.minutes.every(function (m) { return m === r.minutes[0]; });
     var per = same ? '毎日 ' + hours(r.minutes[0]) : r.minutes.map(function (m, i) { return WEEK[i] + (m ? hours(m) : '—'); }).join(' ');
-    return per + (r.from ? '・' + r.from + '–' + r.to : '') + (r.split ? '・分けてよい' : '') + (r.until ? '・' + dayLabel(r.until) + 'まで' : '');
+    return per + (r.from ? '・' + r.from + '–' + r.to : '') + (r.split ? '・分けてよい' : '') + (r.from && !r.track && r.overlap ? '・予定と重ねてよい' : '') + (r.until ? '・' + dayLabel(r.until) + 'まで' : '');
   }
 
   function openRoutineForm(index) {
     var cfg = state.settings, init = index == null
-      ? {id: newId(), name: '', minutes: [30, 30, 30, 30, 30, 30, 30], from: '', to: '', split: false, until: '', track: true} : cfg.routines[index];
+      ? {id: newId(), name: '', minutes: [30, 30, 30, 30, 30, 30, 30], from: '', to: '', split: false, until: '', track: true, overlap: false, items: ''} : cfg.routines[index];
     var name = el('input', {type: 'text', id: 'r-name', maxlength: '50', autocomplete: 'off'});
     name.value = init.name;
     var mins = init.minutes.map(function (m, i) {
@@ -859,15 +860,21 @@
     windowed.checked = !!init.from;
     var from = timeInput('r-from', init.from, '時間帯の始まり'), to = timeInput('r-to', init.to, '時間帯の終わり');
     var win = el('div', {class: 'times'}, from, '–', to);
-    function sync() { win.hidden = !windowed.checked; }
-    windowed.addEventListener('change', sync); sync();
     var split = el('input', {type: 'checkbox', id: 'r-split'}); split.checked = init.split;
     var track = el('input', {type: 'checkbox', id: 'r-track'}); track.checked = init.track;
+    var overlap = el('input', {type: 'checkbox', id: 'r-overlap'});
+    overlap.checked = typeof init.overlap === 'boolean' ? init.overlap : init.id === 'lunch';
+    var overlapRow = el('label', {class: 'check'}, overlap, 'カレンダーの予定と重なってよい（仕事中の昼食など）');
+    var items = el('input', {type: 'text', id: 'r-items', maxlength: '100', autocomplete: 'off', placeholder: '例：朝食・歯磨き・洗顔・着替え'});
+    items.value = init.items || '';
+    function sync() { win.hidden = !windowed.checked; overlapRow.hidden = !windowed.checked || track.checked; }
+    windowed.addEventListener('change', sync); track.addEventListener('change', sync); sync();
     var until = el('input', {type: 'date', id: 'r-until'}); until.value = init.until || '';
 
     var actions = [{label: '決定', kind: 'btn', run: function () {
       var r = {id: init.id, name: name.value.trim(), minutes: mins.map(function (i) { return Number(i.value); }),
-               from: windowed.checked ? from.value : '', to: windowed.checked ? to.value : '', split: split.checked, until: until.value, track: track.checked};
+               from: windowed.checked ? from.value : '', to: windowed.checked ? to.value : '', split: split.checked, until: until.value, track: track.checked,
+               overlap: windowed.checked && !track.checked && overlap.checked, items: items.value.trim()};
       if (!r.name) return '名前を入れてください';
       if (r.minutes.some(function (m, i) { return mins[i].value === '' || !Number.isInteger(m) || m < 0 || m > 720; })) return '分は、0〜720 の整数で入れてください';
       if (windowed.checked) {
@@ -885,9 +892,11 @@
     openDialog(index == null ? '習慣を足す' : '習慣を直す', [
       el('label', {for: 'r-name', text: '名前'}), name,
       el('span', {class: 'flabel', text: '1日の時間（分）。やらない曜日は 0'}), week,
+      el('label', {for: 'r-items', text: '中身（空でもよい。時間割に添えて出す）'}), items,
       el('label', {class: 'check'}, windowed, '時間帯を決める'), win,
       el('label', {class: 'check'}, split, '分けて入れてよい（1回30〜90分）'),
       el('label', {class: 'check'}, track, 'やった時間を記録する'),
+      overlapRow,
       el('label', {for: 'r-until', text: 'いつまで（空なら、ずっと）'}), until
     ], actions);
   }
