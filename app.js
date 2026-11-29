@@ -38,7 +38,13 @@
     eventsError: null,
     presets: store.savedPresets(),
     editPresets: false,
-    sending: false
+    sending: false,
+    day: {data: null, from: null, error: null, loading: false},   // 今日のスケジュール
+    replanning: false,
+    dayNote: '',
+    reviewDraft: {},  // 書きかけのふりかえり
+    settings: store.savedSettings(),
+    settingsFrom: null
   };
   var loadToken = 0;
 
@@ -139,7 +145,7 @@
     return store.flush().then(function (n) {
       state.sending = false;
       state.events = store.savedEvents();
-      if (state.tab === 'plan' || (n > 0 && state.tab === 'paper')) render();
+      if (state.tab === 'plan' || (n > 0 && (state.tab === 'paper' || state.tab === 'schedule'))) render();
     });
   }
 
@@ -601,6 +607,348 @@
     return frag;
   }
 
+  // ---------- スケジュール ----------
+
+  function hours(min) {
+    var h = Math.floor(min / 60), m = min % 60;
+    return (h ? h + '時間' : '') + (m || !h ? m + '分' : '');
+  }
+
+  function newId() { return crypto.randomUUID().replace(/-/g, '').slice(0, 16); }
+
+  function loadDay() {
+    var today = store.today();
+    state.day = {data: store.savedDay(today), from: null, error: null, loading: true};
+    render();
+    return store.day(today).then(function (r) {
+      state.day = {data: r.data || state.day.data, from: r.from || null, error: r.data ? null : r.error, loading: false};
+      if (state.tab === 'schedule') render();
+    });
+  }
+
+  function replan() {
+    state.replanning = true; state.dayNote = '';
+    render();
+    return store.replan().then(function (r) {
+      state.replanning = false;
+      if (r.data) state.day = {data: r.data, from: 'net', error: null, loading: false};
+      else state.dayNote = r.error === 'offline' ? '電波がないため、作り直せませんでした' : '作り直せませんでした';
+      if (state.tab === 'schedule') render();
+    });
+  }
+
+  // 設定を取ってきて、fn で書きかえて保存する。うまくいったら時間割を作り直す。
+  function changeSettings(fn, thenReplan) {
+    return store.settings().then(function (r) {
+      if (!r.config || r.from !== 'net') { openNote('保存できません', '電波のある所で、もう一度やってください。'); return false; }
+      var cfg = JSON.parse(JSON.stringify(r.config));
+      fn(cfg);
+      return store.saveSettings(cfg).then(function (res) {
+        if (!res.ok) { openNote('保存できません', res.error === 'bad' ? '入れた内容に、使えない所があります。' : '電波のある所で、もう一度やってください。'); return false; }
+        state.settings = cfg;
+        if (thenReplan) return replan().then(function () { return true; });
+        render();
+        return true;
+      });
+    });
+  }
+
+  function openTaskForm() {
+    var name = el('input', {type: 'text', id: 't-name', maxlength: '100', autocomplete: 'off'});
+    var len = el('select', {id: 't-len', 'aria-label': 'かかる時間'});
+    [15, 30, 45, 60, 90, 120, 180, 240].forEach(function (m) {
+      var o = el('option', {value: String(m), text: hours(m)});
+      if (m === 30) o.selected = true;
+      len.appendChild(o);
+    });
+    var due = el('input', {type: 'date', id: 't-due', min: store.today()});
+    openDialog('臨時タスクを足す', [
+      el('label', {for: 't-name', text: 'やること'}), name,
+      el('label', {for: 't-len', text: 'かかる時間'}), len,
+      el('label', {for: 't-due', text: '期限（なくてもよい）'}), due
+    ], [{label: '足して作り直す', kind: 'btn', run: function () {
+      var n = name.value.trim();
+      if (!n) return 'やることを入れてください';
+      changeSettings(function (cfg) { cfg.tasks.push({id: newId(), name: n, minutes: Number(len.value), due: due.value}); }, true);
+    }}]);
+    name.focus();
+  }
+
+  function remindersCard(d) {
+    if (!d.reminders.length) return null;
+    var c = card('今日の知らせ');
+    d.reminders.forEach(function (r) {
+      c.appendChild(el('div', {class: 'ev'}, el('span', {class: 'time', text: r.time || '—'}), el('span', {text: r.title})));
+    });
+    return c;
+  }
+
+  function blocksCard(d) {
+    var c = card('時間割'), s = d.schedule, nowHm = new Date(Date.now() + 9 * 3600e3).toISOString().slice(11, 16);
+    if (!s.blocks.length) c.appendChild(el('p', {class: 'none', text: '今日は何も入っていません'}));
+    s.blocks.forEach(function (b) {
+      var done = !!s.ticks[b.id];
+      var box = b.check ? el('input', {type: 'checkbox', 'aria-label': b.start + ' ' + b.title + ' をやった', onchange: function () {
+        store.tick(d.date, b.id, box.checked);
+        state.day.data = store.savedDay(d.date);
+        render(); flush();
+      }}) : null;
+      if (box) box.checked = done;
+      var cls = 'blk' + (b.kind === 'event' ? ' fixed' : '') + (done ? ' done' : '') + (!done && b.end <= nowHm ? ' past' : '');
+      c.appendChild(el('label', {class: cls},
+        el('span', {class: 'time', text: b.start + '–' + b.end}),
+        el('span', {class: 'tick'}, box),
+        el('span', {class: 'what'}, b.title, b.kind === 'event' ? el('span', {class: 'lock', text: '予定'}) : el('span', {class: 'lock', text: hours(b.minutes)}))));
+    });
+    c.appendChild(el('p', {class: s.unplaced.length ? 'warnline' : 'status',
+      text: '入りきらなかったもの：' + (s.unplaced.map(function (u) { return u.title + ' ' + hours(u.minutes); }).join('、') || 'なし')}));
+
+    var open = d.tasks.filter(function (t) { return t.left > 0; });
+    if (open.length) {
+      c.appendChild(el('p', {class: 'daylbl', text: '臨時タスク'}));
+      open.forEach(function (t) {
+        c.appendChild(el('div', {class: 'trow'},
+          el('span', null, t.name, el('span', {class: 'lock', text: '残り ' + hours(t.left) + (t.due ? '・' + dayLabel(t.due) + 'まで' : '')})),
+          el('button', {type: 'button', class: 'btn2', text: '消す', 'aria-label': t.name + ' を消す', onclick: function () {
+            openDialog('「' + t.name + '」を消しますか？', [], [{label: '消して作り直す', kind: 'btn danger', run: function () {
+              changeSettings(function (cfg) { cfg.tasks = cfg.tasks.filter(function (x) { return x.id !== t.id; }); }, true);
+            }}]);
+          }})));
+      });
+    }
+    c.appendChild(el('button', {type: 'button', class: 'btn2 wide', text: '臨時タスクを足す', onclick: openTaskForm}));
+    return c;
+  }
+
+  function reviewCard(d) {
+    var c = card('夜のふりかえり');
+    if (!d.routines.length) { c.appendChild(el('p', {class: 'none', text: '今日、記録する習慣はありません'})); }
+    var ticked = {};
+    d.schedule.blocks.forEach(function (b) { if (d.schedule.ticks[b.id] && b.kind !== 'event') ticked[b.refId] = (ticked[b.refId] || 0) + b.minutes; });
+    var draft = state.reviewDraft[d.date] || (state.reviewDraft[d.date] = {actual: {}, memo: null});
+    var inputs = {};
+    d.routines.forEach(function (r) {
+      var saved = d.review && typeof d.review.actual[r.id] === 'number' ? d.review.actual[r.id] : null;
+      var inp = el('input', {type: 'number', id: 'rv-' + r.id, min: '0', max: '1440', step: '5', inputmode: 'numeric', 'aria-label': r.name + ' の実際の分',
+        oninput: function () { draft.actual[r.id] = inp.value; }});
+      inp.value = draft.actual[r.id] != null ? draft.actual[r.id] : saved != null ? saved : (ticked[r.id] || 0); // 書きかけ → 記録済み → チェックの合計
+      inputs[r.id] = inp;
+      c.appendChild(el('div', {class: 'rvrow'}, el('label', {for: 'rv-' + r.id, text: r.name}),
+        el('span', {class: 'rvin'}, '実際 ', inp, ' 分', el('span', {class: 'lock', text: '目標 ' + hours(r.target)}))));
+    });
+    var memo = el('textarea', {'aria-label': '今日のひとこと', maxlength: '500', placeholder: '今日のひとこと（なくてもよい）',
+      oninput: function () { draft.memo = memo.value; }});
+    memo.value = draft.memo != null ? draft.memo : (d.review ? d.review.memo : '');
+    c.appendChild(memo);
+    var err = el('p', {class: 'warnline', role: 'alert'});
+    c.appendChild(el('div', {class: 'rowend'}, el('button', {type: 'button', class: 'btn', text: d.review ? '記録し直す' : '記録する', onclick: function () {
+      var actual = {}, bad = false;
+      Object.keys(inputs).forEach(function (id) {
+        var v = Number(inputs[id].value);
+        if (inputs[id].value === '' || !Number.isInteger(v) || v < 0 || v > 1440) bad = true;
+        actual[id] = v;
+      });
+      if (bad) { err.textContent = '分は、0〜1440 の整数で入れてください'; return; }
+      store.review(d.date, actual, memo.value.trim());
+      delete state.reviewDraft[d.date];
+      state.day.data = store.savedDay(d.date);
+      render(); flush();
+    }})));
+    c.appendChild(err);
+    if (d.review) c.appendChild(el('p', {class: 'status', role: 'status', text: '今日の分は記録済みです'}));
+    return c;
+  }
+
+  function progressCard(d) {
+    if (!d.progress.length) return null;
+    var c = card('進み具合');
+    d.progress.forEach(function (p) {
+      var box = el('div', {class: 'prog'}, el('strong', {text: p.name}));
+      if (p.until) box.appendChild(el('span', {class: 'lock', text: dayLabel(p.until) + 'まで・あと' + p.daysLeft + '日'}));
+      box.appendChild(el('p', {text: p.days ? '累計 ' + hours(p.done) + ' ／ 目標 ' + hours(p.goal) + '（' + Math.round(p.done / p.goal * 100) + '%）' : 'まだ記録がありません'}));
+      if (p.debt > 0) box.appendChild(el('p', {class: 'warnline', text: '不足 ' + hours(p.debt) + ' → 1日 ' + Math.min(30, p.debt) + '分ずつ上乗せします'}));
+      if (p.missing) box.appendChild(el('p', {class: 'status', text: '記録のない日が ' + p.missing + '日あります（不足には数えていません）'}));
+      c.appendChild(box);
+    });
+    return c;
+  }
+
+  function scheduleView() {
+    var frag = document.createDocumentFragment(), st = state.day, today = store.today();
+    frag.appendChild(el('div', {class: 'head'}, el('h1', {text: dayLabel(today) + ' のスケジュール'})));
+    if (!store.config()) { frag.appendChild(el('p', {class: 'msg', text: MESSAGES.config})); return frag; }
+    var d = st.data;
+    if (!d || d.date !== today) {
+      var why = {auth: MESSAGES.auth, none: '今日の時間割はまだありません', offline: MESSAGES.offline};
+      frag.appendChild(el('p', {class: 'msg', text: st.loading ? '読み込み中…' : why[st.error] || MESSAGES.offline}));
+      return frag;
+    }
+    frag.appendChild(el('div', {class: 'rowend top'},
+      st.from === 'cache' ? el('span', {class: 'status', text: '保存済みを表示中'}) : null,
+      el('button', {type: 'button', class: 'btn2', text: state.replanning ? '作り直し中…' : '今から作り直す', disabled: !!state.replanning, onclick: replan})));
+    if (state.dayNote) frag.appendChild(el('p', {class: 'warnline', role: 'alert', text: state.dayNote}));
+    var r = remindersCard(d);
+    if (r) frag.appendChild(r);
+    frag.appendChild(blocksCard(d));
+    frag.appendChild(reviewCard(d));
+    var p = progressCard(d);
+    if (p) frag.appendChild(p);
+    return frag;
+  }
+
+  // ---------- 設定：1日の時間・習慣・知らせ ----------
+
+  var REMINDER_REPEATS = [['', '1回だけ']].concat(REPEATS.slice(1));
+
+  function loadSettings() {
+    state.settings = store.savedSettings();
+    return store.settings().then(function (r) {
+      if (r.config) state.settings = r.config;
+      state.settingsFrom = r.from || null;
+      if (state.tab === 'settings' && !dlg && !state.typing) render();
+    });
+  }
+
+  function timeInput(id, value, label) {
+    var i = el('input', {type: 'time', id: id, 'aria-label': label});
+    i.value = value || '';
+    return i;
+  }
+
+  function dayCard(cfg) {
+    var d = cfg.day;
+    var wake = timeInput('d-wake', d.wake, '起きる時刻'), sleep = timeInput('d-sleep', d.sleep, '寝る時刻');
+    var review = timeInput('d-review', d.reviewAt, 'ふりかえりの通知');
+    var sf = timeInput('d-sf', d.slotFrom, '予定を入れてよい時間帯の始まり'), stt = timeInput('d-st', d.slotTo, '予定を入れてよい時間帯の終わり');
+    var err = el('p', {class: 'warnline', role: 'alert'});
+    var c = card('1日の時間',
+      el('div', {class: 'frow'}, el('label', {for: 'd-wake', text: '起きる'}), wake, el('label', {for: 'd-sleep', text: '寝る'}), sleep),
+      el('div', {class: 'frow'}, el('label', {for: 'd-review', text: 'ふりかえりの通知'}), review),
+      el('div', {class: 'frow'}, el('span', {class: 'flabel2', text: '空きを探す時間帯'}), sf, '–', stt),
+      el('div', {class: 'rowend'}, el('button', {type: 'button', class: 'btn', text: '保存', onclick: function () {
+        if (!wake.value || !sleep.value || wake.value >= sleep.value) { err.textContent = '寝る時刻を、起きる時刻より後にしてください'; return; }
+        if (!sf.value || !stt.value || sf.value >= stt.value) { err.textContent = '時間帯の終わりを、始まりより後にしてください'; return; }
+        err.textContent = '';
+        changeSettings(function (x) {
+          x.day.wake = wake.value; x.day.sleep = sleep.value; x.day.reviewAt = review.value; x.day.slotFrom = sf.value; x.day.slotTo = stt.value;
+          x.day.late = Math.min(x.day.late, 1440 - (Number(sleep.value.slice(0, 2)) * 60 + Number(sleep.value.slice(3))));
+        }).then(function (ok) { if (ok) openNote('保存しました', '今日の時間割に反映するには、スケジュールのページで「今から作り直す」を押してください。'); });
+      }})), err);
+    return c;
+  }
+
+  function routineSummary(r) {
+    var same = r.minutes.every(function (m) { return m === r.minutes[0]; });
+    var per = same ? '毎日 ' + hours(r.minutes[0]) : r.minutes.map(function (m, i) { return WEEK[i] + (m ? hours(m) : '—'); }).join(' ');
+    return per + (r.from ? '・' + r.from + '–' + r.to : '') + (r.split ? '・分けてよい' : '') + (r.until ? '・' + dayLabel(r.until) + 'まで' : '');
+  }
+
+  function openRoutineForm(index) {
+    var cfg = state.settings, init = index == null
+      ? {id: newId(), name: '', minutes: [30, 30, 30, 30, 30, 30, 30], from: '', to: '', split: false, until: '', track: true} : cfg.routines[index];
+    var name = el('input', {type: 'text', id: 'r-name', maxlength: '50', autocomplete: 'off'});
+    name.value = init.name;
+    var mins = init.minutes.map(function (m, i) {
+      var inp = el('input', {type: 'number', min: '0', max: '720', step: '5', inputmode: 'numeric', 'aria-label': WEEK[i] + '曜の分'});
+      inp.value = m;
+      return inp;
+    });
+    var week = el('div', {class: 'wk'});
+    mins.forEach(function (inp, i) { week.appendChild(el('label', null, el('span', {text: WEEK[i]}), inp)); });
+    var windowed = el('input', {type: 'checkbox', id: 'r-win'});
+    windowed.checked = !!init.from;
+    var from = timeInput('r-from', init.from, '時間帯の始まり'), to = timeInput('r-to', init.to, '時間帯の終わり');
+    var win = el('div', {class: 'times'}, from, '–', to);
+    function sync() { win.hidden = !windowed.checked; }
+    windowed.addEventListener('change', sync); sync();
+    var split = el('input', {type: 'checkbox', id: 'r-split'}); split.checked = init.split;
+    var track = el('input', {type: 'checkbox', id: 'r-track'}); track.checked = init.track;
+    var until = el('input', {type: 'date', id: 'r-until'}); until.value = init.until || '';
+
+    var actions = [{label: '決定', kind: 'btn', run: function () {
+      var r = {id: init.id, name: name.value.trim(), minutes: mins.map(function (i) { return Number(i.value); }),
+               from: windowed.checked ? from.value : '', to: windowed.checked ? to.value : '', split: split.checked, until: until.value, track: track.checked};
+      if (!r.name) return '名前を入れてください';
+      if (r.minutes.some(function (m, i) { return mins[i].value === '' || !Number.isInteger(m) || m < 0 || m > 720; })) return '分は、0〜720 の整数で入れてください';
+      if (windowed.checked) {
+        if (!r.from || !r.to || r.from >= r.to) return '時間帯の終わりを、始まりより後にしてください';
+        var room = (Number(r.to.slice(0, 2)) * 60 + Number(r.to.slice(3))) - (Number(r.from.slice(0, 2)) * 60 + Number(r.from.slice(3)));
+        if (Math.max.apply(null, r.minutes) > room) return '時間帯より長い時間は入れられません';
+      }
+      changeSettings(function (x) { if (index == null) x.routines.push(r); else x.routines[index] = r; });
+    }}];
+    var armed = false;
+    if (index != null) actions.push({label: '消す', kind: 'btn danger', run: function () {
+      if (!armed) { armed = true; return 'もう一度「消す」を押すと、この習慣が消えます（これまでの記録は残ります）'; }
+      changeSettings(function (x) { x.routines.splice(index, 1); });
+    }});
+    openDialog(index == null ? '習慣を足す' : '習慣を直す', [
+      el('label', {for: 'r-name', text: '名前'}), name,
+      el('span', {class: 'flabel', text: '1日の時間（分）。やらない曜日は 0'}), week,
+      el('label', {class: 'check'}, windowed, '時間帯を決める'), win,
+      el('label', {class: 'check'}, split, '分けて入れてよい（1回30〜90分）'),
+      el('label', {class: 'check'}, track, 'やった時間を記録する'),
+      el('label', {for: 'r-until', text: 'いつまで（空なら、ずっと）'}), until
+    ], actions);
+  }
+
+  function reminderSummary(r) {
+    var name = REMINDER_REPEATS.filter(function (x) { return x[0] === r.repeat; })[0];
+    return (name ? name[1] : '') + '・' + dayLabel(r.date) + (r.repeat ? 'から' : '') + (r.time ? '・' + r.time + ' に通知' : '') + (r.until ? '・' + dayLabel(r.until) + 'まで' : '');
+  }
+
+  function openReminderForm(index) {
+    var cfg = state.settings, init = index == null ? {id: newId(), title: '', repeat: 'weekly', date: store.today(), time: '', until: ''} : cfg.reminders[index];
+    var t = el('input', {type: 'text', id: 'm-title', maxlength: '100', autocomplete: 'off'}); t.value = init.title;
+    var rep = el('select', {id: 'm-rep'});
+    REMINDER_REPEATS.forEach(function (x) { var o = el('option', {value: x[0], text: x[1]}); if (x[0] === init.repeat) o.selected = true; rep.appendChild(o); });
+    var date = el('input', {type: 'date', id: 'm-date'}); date.value = init.date;
+    var time = timeInput('m-time', init.time, '通知する時刻');
+    var until = el('input', {type: 'date', id: 'm-until'}); until.value = init.until || '';
+    var actions = [{label: '決定', kind: 'btn', run: function () {
+      var r = {id: init.id, title: t.value.trim(), repeat: rep.value, date: date.value, time: time.value, until: rep.value ? until.value : ''};
+      if (!r.title) return '知らせる内容を入れてください';
+      if (!r.date) return '最初の日を選んでください';
+      if (r.until && r.until < r.date) return '「いつまで」を、最初の日より後にしてください';
+      changeSettings(function (x) { if (index == null) x.reminders.push(r); else x.reminders[index] = r; })
+        .then(function (ok) { if (ok && state.tab === 'schedule') loadDay(); });
+    }}];
+    var armed = false;
+    if (index != null) actions.push({label: '消す', kind: 'btn danger', run: function () {
+      if (!armed) { armed = true; return 'もう一度「消す」を押すと、この知らせが消えます（今日の分の通知は、もう予約済みなら届きます）'; }
+      changeSettings(function (x) { x.reminders.splice(index, 1); });
+    }});
+    openDialog(index == null ? '知らせを足す' : '知らせを直す', [
+      el('label', {for: 'm-title', text: '知らせる内容'}), t,
+      el('label', {for: 'm-rep', text: 'くり返し'}), rep,
+      el('label', {for: 'm-date', text: '最初の日'}), date,
+      el('label', {for: 'm-time', text: '通知する時刻（空なら、ページに出すだけ）'}), time,
+      el('label', {for: 'm-until', text: 'いつまで（空なら、ずっと）'}), until
+    ], actions);
+  }
+
+  function listCard(title, items, summary, onOpen, addLabel, nameOf) {
+    var c = card(title);
+    if (!items.length) c.appendChild(el('p', {class: 'none', text: 'まだありません'}));
+    items.forEach(function (it, i) {
+      c.appendChild(el('button', {type: 'button', class: 'setrow', 'aria-label': nameOf(it) + ' を直す', onclick: function () { onOpen(i); }},
+        el('strong', {text: nameOf(it)}), el('span', {class: 'lock', text: summary(it)})));
+    });
+    c.appendChild(el('button', {type: 'button', class: 'btn2 wide', text: addLabel, onclick: function () { onOpen(null); }}));
+    return c;
+  }
+
+  function daySettings() {
+    var frag = document.createDocumentFragment(), cfg = state.settings;
+    if (!store.config()) return frag;
+    if (!cfg) { frag.appendChild(card('スケジュールの設定', el('p', {class: 'none', text: '読み込み中…（電波のある所で開いてください）'}))); return frag; }
+    if (state.settingsFrom === 'cache') frag.appendChild(el('span', {class: 'badge', text: '保存済みを表示中（変えるには電波が要ります）'}));
+    frag.appendChild(dayCard(cfg));
+    frag.appendChild(listCard('習慣', cfg.routines, routineSummary, openRoutineForm, '習慣を足す', function (r) { return r.name; }));
+    frag.appendChild(listCard('くり返しの知らせ', cfg.reminders, reminderSummary, openReminderForm, '知らせを足す', function (r) { return r.title; }));
+    return frag;
+  }
+
   // ---------- 設定・準備中 ----------
 
   function settingsView() {
@@ -623,6 +971,7 @@
     frag.appendChild(card('つなぎ先', form,
       el('p', {class: 'note', text: 'URL と合言葉は、このスマホの中にだけ保存されます。'})));
     frag.appendChild(card('送信待ち', el('p', {class: 'none', text: n ? n + '件（つながった時に送ります）' : 'ありません'})));
+    frag.appendChild(daySettings());
     return frag;
   }
 
@@ -642,6 +991,7 @@
     view.replaceChildren(
       state.tab === 'paper' ? paperView() :
       state.tab === 'plan' ? planView() :
+      state.tab === 'schedule' ? scheduleView() :
       state.tab === 'settings' ? settingsView() :
       soonView(TABS.filter(function (t) { return t[0] === state.tab; })[0][1]));
     tabs.replaceChildren.apply(tabs, TABS.map(function (t) {
@@ -650,6 +1000,8 @@
           state.tab = t[0];
           if (t[0] === 'paper') { state.date = store.today(); load(); }
           else if (t[0] === 'plan') loadPlan();
+          else if (t[0] === 'schedule') loadDay();
+          else if (t[0] === 'settings') { render(); loadSettings(); }
           else render();
           window.scrollTo(0, 0);
         }});
@@ -669,12 +1021,13 @@
     if (document.visibilityState !== 'visible') return;
     flush();
     if (state.tab === 'plan') loadEvents();
+    if (state.tab === 'schedule') loadDay();
     // 日をまたいで開き直した時は、今日の朝刊に切り替える
     if (state.tab === 'paper' && state.paper && state.paper.date !== store.today() && state.date === state.paper.date
         && shiftDate(state.date, 1) === store.today()) { state.date = store.today(); load(); }
   });
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');
 
-  load();
+  if (location.hash === '#schedule') { state.tab = 'schedule'; loadDay(); } else load();
   flush();
 })();

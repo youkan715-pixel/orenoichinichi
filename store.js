@@ -46,12 +46,12 @@ function createStore(env) {
 
   // ---------- 朝刊 ----------
 
-  // 8日より前の朝刊と答えを消す。
+  // 8日より前の朝刊・答え・時間割を消す。
   function prune() {
     var cutoff = new Date(Date.parse(today() + 'T00:00:00Z') - KEEP_DAYS * 86400e3).toISOString().slice(0, 10);
     var old = [];
     for (var i = 0; i < storage.length; i++) {
-      var m = /^daily-v1:(?:paper|answer):(\d{4}-\d{2}-\d{2})/.exec(storage.key(i) || '');
+      var m = /^daily-v1:(?:paper|answer|day):(\d{4}-\d{2}-\d{2})/.exec(storage.key(i) || '');
       if (m && m[1] < cutoff) old.push(storage.key(i));
     }
     old.forEach(function (k) { storage.removeItem(k); });
@@ -103,7 +103,9 @@ function createStore(env) {
       return f;
     }},
     delete: {plan: true, fields: function (it) { return {eventKey: it.eventKey}; }},
-    setPresets: {fields: function (it) { return {presets: it.presets}; }}
+    setPresets: {fields: function (it) { return {presets: it.presets}; }},
+    tick: {fields: function (it) { return {date: it.date, blockId: it.blockId, on: it.on}; }},
+    review: {fields: function (it) { return {date: it.date, actual: it.actual, memo: it.memo}; }}
   };
 
   // 送信待ちを古い順に送る。送れた件数を返す。
@@ -138,6 +140,71 @@ function createStore(env) {
       flushing = false;
     }
     return sent;
+  }
+
+  // ---------- スケジュール ----------
+
+  // まだ送っていないチェックと記録を、取ってきた中身に重ねる（取り直しで消えないように）。
+  function overlay(date, data) {
+    outbox().forEach(function (it) {
+      if (it.date !== date) return;
+      if (it.kind === 'tick') { if (it.on) data.schedule.ticks[it.blockId] = true; else delete data.schedule.ticks[it.blockId]; }
+      if (it.kind === 'review') data.review = {date: date, actual: it.actual, memo: it.memo};
+    });
+    return data;
+  }
+
+  async function day(date) {
+    var r = await fetchSaved('schedule', {date: date}, 'day:' + date, 'data');
+    if (r.from === 'net') { r.data = overlay(date, r.data); write('day:' + date, r.data); prune(); }
+    return r;
+  }
+
+  function savedDay(date) { return read('day:' + date); }
+
+  // 同じもの（same が true を返すもの）が送信待ちにあれば、新しいもので置きかえる。
+  function replaceQueued(same, item) {
+    write('outbox', outbox().filter(function (x) { return !same(x); }).concat([item]));
+  }
+
+  function tick(date, blockId, on) {
+    var d = savedDay(date);
+    if (d) {
+      if (on) d.schedule.ticks[blockId] = true; else delete d.schedule.ticks[blockId];
+      write('day:' + date, d);
+    }
+    replaceQueued(function (x) { return x.kind === 'tick' && x.date === date && x.blockId === blockId; },
+                  {kind: 'tick', id: env.uuid(), date: date, blockId: blockId, on: on});
+  }
+
+  function review(date, actual, memo) {
+    var d = savedDay(date);
+    if (d) { d.review = {date: date, actual: actual, memo: memo}; write('day:' + date, d); }
+    replaceQueued(function (x) { return x.kind === 'review' && x.date === date; },
+                  {kind: 'review', id: env.uuid(), date: date, actual: actual, memo: memo});
+  }
+
+  // 今の時刻から組み直してもらう。チェックが届いていないと古い内容で組まれるので、先に送る。
+  async function replan() {
+    if (!config()) return {data: null, error: 'config'};
+    await flush();
+    var r;
+    try { r = await call('replan', {}); } catch (e) { return {data: null, error: 'offline'}; }
+    if (!r || !r.ok) return {data: null, error: (r && r.error) || 'offline'};
+    write('day:' + r.data.date, overlay(r.data.date, r.data));
+    return {data: r.data, from: 'net'};
+  }
+
+  function settings() { return fetchSaved('config', {}, 'settings', 'config'); }
+
+  // 設定の保存は、通信できた時だけ（時間割と通知の予約に関わるので、ためておかない）。
+  async function saveSettings(cfg) {
+    if (!config()) return {ok: false, error: 'config'};
+    var r;
+    try { r = await call('setConfig', {config: cfg}); } catch (e) { return {ok: false, error: 'offline'}; }
+    if (!r || !r.ok) return {ok: false, error: (r && r.error) || 'offline'};
+    write('settings', cfg);
+    return {ok: true};
   }
 
   // ---------- 予定 ----------
@@ -275,7 +342,15 @@ function createStore(env) {
     clashes: clashes,
     presets: presets,
     savedPresets: function () { return read('presets') || []; },
-    setPresets: setPresets
+    setPresets: setPresets,
+    day: day,
+    savedDay: savedDay,
+    tick: tick,
+    review: review,
+    replan: replan,
+    settings: settings,
+    savedSettings: function () { return read('settings'); },
+    saveSettings: saveSettings
   };
 }
 
