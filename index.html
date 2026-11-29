@@ -89,6 +89,47 @@ main{max-width:640px;margin:0 auto;padding:calc(12px + env(safe-area-inset-top))
   padding-bottom:env(safe-area-inset-bottom)}
 .tabs button{flex:1;min-height:56px;border:0;background:none;font-size:12px;color:var(--sub);padding:0 2px}
 .tabs button[aria-current=page]{color:var(--accent);font-weight:700}
+
+.status{margin:6px 0 0;font-size:14px;color:var(--sub)}
+.plan textarea,.dlg input[type=text]{width:100%;padding:9px 10px;border:1px solid var(--line);border-radius:8px;background:var(--bg)}
+.plan textarea{min-height:72px;resize:vertical}
+.rowend{display:flex;justify-content:flex-end;gap:8px;margin-top:8px}
+.btn2{min-height:44px;padding:0 14px;border:1px solid var(--line);border-radius:8px;background:var(--bg)}
+.btn2[aria-pressed=true]{background:var(--accent);color:var(--accent-text);border-color:var(--accent);font-weight:600}
+.btn.wide,.btn2.wide{width:100%;margin-top:10px}
+.btn.danger{background:var(--warn);color:#fff}
+.chips{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:12px}
+.chips .lbl{font-size:14px;color:var(--sub)}
+.chip2{min-height:40px;padding:0 14px;border:1px solid var(--line);border-radius:99px;background:var(--soft);color:var(--accent);font-weight:600}
+.chips.editing .chip2{border-style:dashed;border-color:var(--accent)}
+.draft{padding:12px 0;border-top:1px solid var(--line)}
+.draft:first-of-type{border-top:0;padding-top:0}
+.draft .when{font-variant-numeric:tabular-nums;color:var(--sub);font-size:14px}
+.draft .what{font-weight:600}
+.draft .warn{margin:4px 0 0;font-size:14px;color:var(--warn)}
+.draft .clash{margin:4px 0 0;font-size:14px;color:var(--sub)}
+.cands{border:0;padding:0;margin:6px 0 0}
+.cands legend{font-size:14px;color:var(--sub);padding:0}
+.cands label{display:flex;gap:10px;align-items:center;min-height:44px;padding:0 10px;border:1px solid var(--line);border-radius:8px;margin-top:6px;font-variant-numeric:tabular-nums}
+.cands input{accent-color:var(--accent);width:18px;height:18px}
+.daylbl{margin:14px 0 2px;font-size:14px;font-weight:600;color:var(--sub)}
+.daylbl:first-of-type{margin-top:0}
+.evbtn{display:grid;grid-template-columns:6.2em 1fr;gap:10px;width:100%;text-align:left;padding:10px 0;border:0;border-top:1px solid var(--line);background:none}
+.evbtn .time{color:var(--sub);font-variant-numeric:tabular-nums;white-space:nowrap}
+.evbtn .place{display:block;font-size:13px;color:var(--sub)}
+.evbtn .lock{display:block;font-size:12px;color:var(--sub)}
+dialog.dlg{width:min(92vw,420px);border:1px solid var(--line);border-radius:14px;background:var(--card);color:var(--text);padding:16px}
+dialog.dlg::backdrop{background:rgba(0,0,0,.45)}
+.dlg h2{margin:0 0 4px;font-size:18px}
+.dlg label,.dlg .flabel{display:block;font-size:14px;color:var(--sub);margin:12px 0 4px}
+.dlg input[type=date],.dlg input[type=time],.dlg select{min-height:44px;padding:6px 10px;border:1px solid var(--line);border-radius:8px;background:var(--bg);max-width:100%}
+.dlg .quick{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
+.dlg .times{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.dlg .check{display:flex;align-items:center;gap:8px;color:var(--text);font-size:16px;min-height:44px}
+.dlg .check input{width:18px;height:18px;accent-color:var(--accent)}
+.dlg .err{margin:10px 0 0;color:var(--warn);font-size:14px;min-height:1.4em}
+.dlg .acts{display:flex;gap:8px;margin-top:6px;flex-wrap:wrap}
+.dlg .acts .btn,.dlg .acts .btn2{flex:1}
 </style>
 </head>
 <body>

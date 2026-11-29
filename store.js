@@ -25,6 +25,27 @@ function createStore(env) {
     return res.json();
   }
 
+  // 通信できれば保存して返し、できなければ保存済みを返す。朝刊と予定の一覧で同じ動き。
+  async function fetchSaved(action, fields, saveKey, field) {
+    var out = {};
+    if (!config()) { out[field] = null; out.error = 'config'; return out; }
+    var r;
+    try {
+      r = await call(action, fields);
+    } catch (e) {
+      var saved = read(saveKey);
+      out[field] = saved;
+      if (saved) out.from = 'cache'; else out.error = 'offline';
+      return out;
+    }
+    if (!r || !r.ok) { out[field] = null; out.error = (r && r.error) || 'offline'; return out; }
+    write(saveKey, r[field]);
+    out[field] = r[field]; out.from = 'net';
+    return out;
+  }
+
+  // ---------- 朝刊 ----------
+
   // 8日より前の朝刊と答えを消す。
   function prune() {
     var cutoff = new Date(Date.parse(today() + 'T00:00:00Z') - KEEP_DAYS * 86400e3).toISOString().slice(0, 10);
@@ -37,60 +58,177 @@ function createStore(env) {
   }
 
   async function paper(date) {
-    if (!config()) return {paper: null, error: 'config'};
-    var r;
-    try {
-      r = await call('paper', {date: date});
-    } catch (e) {
-      var saved = read('paper:' + date);
-      return saved ? {paper: saved, from: 'cache'} : {paper: null, error: 'offline'};
-    }
-    if (!r || !r.ok) return {paper: null, error: (r && r.error) || 'offline'};
-    write('paper:' + date, r.paper);
-    prune();
-    return {paper: r.paper, from: 'net'};
+    var r = await fetchSaved('paper', {date: date}, 'paper:' + date, 'paper');
+    if (r.from === 'net') prune();
+    return r;
   }
 
+  // ---------- 送信待ち ----------
+
   function outbox() { return read('outbox') || []; }
+  function enqueue(item) { write('outbox', outbox().concat([item])); }
+  function dequeue(id) { write('outbox', outbox().filter(function (x) { return x.id !== id; })); }
 
   function answer(date, index, text) {
     var id = env.uuid();
     write('answer:' + date + ':' + index, {answer: text, result: null});
-    write('outbox', outbox().concat([{id: id, date: date, index: index, answer: text}]));
+    enqueue({kind: 'correct', id: id, date: date, index: index, answer: text});
     return id;
   }
 
   function result(date, index) { return read('answer:' + date + ':' + index); }
 
-  function settle(item, patch) {
+  function settleAnswer(item, patch) {
     var k = 'answer:' + item.date + ':' + item.index, cur = read(k);
     if (cur && cur.answer === item.answer) write(k, Object.assign(cur, patch));
-    write('outbox', outbox().filter(function (x) { return x.id !== item.id; }));
   }
+
+  // 送信待ちの種類ごとに、送る中身と、通った時・捨てる時にやること。
+  var KINDS = {
+    correct: {
+      fields: function (it) { return {id: it.id, date: it.date, index: it.index, answer: it.answer}; },
+      ok: function (it, r) { settleAnswer(it, {result: r.result}); },
+      drop: function (it, error) { settleAnswer(it, {error: error}); }
+    },
+    parse: {
+      fields: function (it) { return {text: it.text}; },
+      ok: function (it, r) {
+        write('drafts', drafts().concat((r.drafts || []).map(function (d) { return Object.assign({id: env.uuid()}, d); })));
+      }
+    },
+    add: {plan: true, fields: function (it) { return {events: it.events}; }},
+    update: {plan: true, fields: function (it) { return {eventKey: it.eventKey, event: it.event}; }},
+    delete: {plan: true, fields: function (it) { return {eventKey: it.eventKey}; }},
+    setPresets: {fields: function (it) { return {presets: it.presets}; }}
+  };
 
   // 送信待ちを古い順に送る。送れた件数を返す。
   async function flush() {
     if (flushing || !config()) return 0;
     flushing = true;
-    var sent = 0;
+    var sent = 0, planChanged = false;
     try {
       var items = outbox();
       for (var i = 0; i < items.length; i++) {
-        var it = items[i], r;
+        var it = items[i], kind = it.kind || 'correct', k = KINDS[kind], r;
         try {
-          r = await call('correct', {id: it.id, date: it.date, index: it.index, answer: it.answer});
+          r = await call(kind, k.fields(it));
         } catch (e) {
           break; // つながらない。残りは次の機会に
         }
-        if (r && r.ok) { settle(it, {result: r.result}); sent++; }
-        else if (r && (r.error === 'bad' || r.error === 'none')) settle(it, {error: r.error}); // 何度送っても通らない
-        else if (r && r.error === 'auth') break;
-        // 'fail'（Claude の一時的な失敗）は残して、次の答えへ進む
+        if (r && r.ok) {
+          if (k.ok) k.ok(it, r);
+          dequeue(it.id); sent++;
+          if (k.plan) planChanged = true;
+        } else if (r && (r.error === 'bad' || r.error === 'none')) { // 何度送っても通らない
+          if (k.drop) k.drop(it, r.error);
+          dequeue(it.id);
+          if (k.plan) planChanged = true;
+        } else if (r && r.error === 'auth') {
+          break;
+        }
+        // 'fail'（一時的な失敗）は残して、次へ進む
       }
+      if (planChanged) await events(); // カレンダーが変わったので、一覧を取り直す
     } finally {
       flushing = false;
     }
     return sent;
+  }
+
+  // ---------- 予定 ----------
+
+  function events() { return fetchSaved('events', {}, 'events', 'events'); }
+  function savedEvents() { return read('events'); }
+
+  function sortEvents(list) {
+    return list.sort(function (a, b) {
+      return a.date < b.date ? -1 : a.date > b.date ? 1 : (a.allDay ? '' : a.start) < (b.allDay ? '' : b.start) ? -1 : 1;
+    });
+  }
+
+  function drafts() { return read('drafts') || []; }
+
+  function addDraft(ev) {
+    var id = env.uuid();
+    write('drafts', drafts().concat([Object.assign({id: id}, ev)]));
+    return id;
+  }
+
+  // 下書きの欄を変える。null を渡した欄は消す（problem: null で「分からない」印を外す）。
+  function setDraft(id, patch) {
+    write('drafts', drafts().map(function (d) {
+      if (d.id !== id) return d;
+      var next = Object.assign({}, d, patch);
+      Object.keys(next).forEach(function (k) { if (next[k] == null) delete next[k]; });
+      return next;
+    }));
+  }
+
+  function dropDraft(id) { write('drafts', drafts().filter(function (d) { return d.id !== id; })); }
+
+  function readText(text) { enqueue({kind: 'parse', id: env.uuid(), text: text}); }
+
+  // 登録できる下書きか。分からない所がなく、候補つきなら1つ選んである。
+  function ready(d) {
+    return !d.problem && (!d.candidates || (Number.isInteger(d.chosen) && !!d.candidates[d.chosen]));
+  }
+
+  function eventOf(d) {
+    var c = d.candidates ? d.candidates[d.chosen] : null;
+    return c ? {title: d.title, date: c.date, start: c.start, end: c.end, allDay: false, location: d.location || ''}
+             : {title: d.title, date: d.date, start: d.start, end: d.end, allDay: !!d.allDay, location: d.location || ''};
+  }
+
+  // そろった下書きだけを、1回の登録として送信待ちへ移す。移した件数を返す。
+  function register() {
+    var all = drafts(), go = all.filter(ready);
+    if (!go.length) return 0;
+    var list = go.map(function (d) { return Object.assign({id: d.id}, eventOf(d)); });
+    enqueue({kind: 'add', id: env.uuid(), events: list});
+    write('drafts', all.filter(function (d) { return !ready(d); }));
+    // 登録が通る前でも一覧に出す（通ったら、取り直したもので置きかわる）
+    write('events', sortEvents((savedEvents() || []).concat(list.map(function (e) {
+      var x = Object.assign({}, e, {key: 'local:' + e.id, editable: false});
+      delete x.id;
+      return x;
+    }))));
+    return go.length;
+  }
+
+  function change(key, ev) {
+    enqueue({kind: 'update', id: env.uuid(), eventKey: key, event: ev});
+    write('events', sortEvents((savedEvents() || []).map(function (x) { return x.key === key ? Object.assign({}, x, ev) : x; })));
+  }
+
+  function remove(key) {
+    enqueue({kind: 'delete', id: env.uuid(), eventKey: key});
+    write('events', (savedEvents() || []).filter(function (x) { return x.key !== key; }));
+  }
+
+  // 同じ日の、時刻が重なる予定の題名。終日の予定は重なりに数えない。
+  function clashes(ev, list) {
+    if (!ev || ev.allDay || !ev.start || !ev.end) return [];
+    return (list || []).filter(function (x) {
+      return !x.allDay && x.date === ev.date && (!ev.key || x.key !== ev.key) && x.start < ev.end && x.end > ev.start;
+    }).map(function (x) { return x.title; });
+  }
+
+  async function presets() {
+    var queued = outbox().some(function (x) { return x.kind === 'setPresets'; });
+    if (!queued && config()) {
+      try {
+        var r = await call('presets', {});
+        if (r && r.ok) { write('presets', r.presets); return r.presets; }
+      } catch (e) {}
+    }
+    return read('presets') || []; // まだ送っていない変更がある時は、手元のものが新しい
+  }
+
+  function setPresets(list) {
+    write('presets', list);
+    write('outbox', outbox().filter(function (x) { return x.kind !== 'setPresets'; }));
+    enqueue({kind: 'setPresets', id: env.uuid(), presets: list});
   }
 
   return {
@@ -102,7 +240,24 @@ function createStore(env) {
     answer: answer,
     result: result,
     flush: flush,
-    pending: function () { return outbox().length; }
+    pending: function () { return outbox().length; },
+    waiting: function (kind) { return outbox().filter(function (x) { return (x.kind || 'correct') === kind; }).length; },
+    events: events,
+    savedEvents: savedEvents,
+    drafts: drafts,
+    addDraft: addDraft,
+    setDraft: setDraft,
+    dropDraft: dropDraft,
+    readText: readText,
+    ready: ready,
+    eventOf: eventOf,
+    register: register,
+    change: change,
+    remove: remove,
+    clashes: clashes,
+    presets: presets,
+    savedPresets: function () { return read('presets') || []; },
+    setPresets: setPresets
   };
 }
 

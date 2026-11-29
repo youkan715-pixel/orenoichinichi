@@ -1,5 +1,5 @@
 // 画面の描画と操作。データは store.js を通してだけ触る。
-// 外から来た文字（ニュースの見出しなど）は必ず textContent で出す。innerHTML には入れない。
+// 外から来た文字（ニュースの見出し、予定の題名など）は必ず textContent で出す。innerHTML には入れない。
 (function () {
   'use strict';
 
@@ -20,6 +20,7 @@
     bad: 'この日の朝刊は読めません',
     offline: '電波がないため読めません'
   };
+  var PROBLEMS = {date: '日付が分かりません', title: '題名がありません', nofree: '空きが見つかりません'};
 
   var state = {
     tab: 'paper',
@@ -29,8 +30,14 @@
     from: null,       // 'net' | 'cache'
     error: null,      // MESSAGES の名前
     loading: false,
-    drafts: {},       // 書きかけの答え（描き直しても消えないように）
-    saved: false      // 設定を保存した直後の表示用
+    drafts: {},       // 書きかけの英作文（描き直しても消えないように）
+    planText: '',     // 書きかけの予定の言葉
+    events: store.savedEvents(),
+    eventsFrom: null,
+    eventsError: null,
+    presets: store.savedPresets(),
+    editPresets: false,
+    sending: false
   };
   var loadToken = 0;
 
@@ -68,7 +75,20 @@
     return (d.getUTCMonth() + 1) + '月' + d.getUTCDate() + '日（' + WEEK[d.getUTCDay()] + '）の朝刊';
   }
 
-  // ---------- 朝刊を取る ----------
+  // 12/1(火)
+  function dayLabel(date) {
+    var d = new Date(date + 'T00:00:00Z');
+    return (d.getUTCMonth() + 1) + '/' + d.getUTCDate() + '(' + WEEK[d.getUTCDay()] + ')';
+  }
+
+  function timeLabel(e) { return e.allDay ? '終日' : e.start + (e.end ? '–' + e.end : ''); }
+
+  function addMinutes(hm, min) {
+    var m = Math.min(Number(hm.slice(0, 2)) * 60 + Number(hm.slice(3, 5)) + min, 23 * 60 + 59);
+    return ('0' + Math.floor(m / 60)).slice(-2) + ':' + ('0' + (m % 60)).slice(-2);
+  }
+
+  // ---------- 取ってくる ----------
 
   function load() {
     var token = ++loadToken, date = state.date;
@@ -82,11 +102,37 @@
       state.paper = r.paper; state.from = r.from || null; state.error = r.error || null;
       if (!same || r.from === 'cache') render(); // 中身が同じなら描き直さない（書きかけを邪魔しない）
     });
+    if (date === store.today()) loadEvents(); // 朝刊の「今日の予定」を今の中身にする
+  }
+
+  function loadEvents() {
+    var before = JSON.stringify(state.events);
+    return store.events().then(function (r) {
+      if (r.events) state.events = r.events;
+      state.eventsFrom = r.from || null; state.eventsError = r.error || null;
+      if (state.tab === 'plan' || (state.tab === 'paper' && JSON.stringify(state.events) !== before)) render();
+    });
+  }
+
+  function loadPlan() {
+    state.events = store.savedEvents(); state.presets = store.savedPresets();
+    render();
+    loadEvents();
+    store.presets().then(function (list) {
+      var changed = JSON.stringify(list) !== JSON.stringify(state.presets);
+      state.presets = list;
+      if (changed && state.tab === 'plan') render();
+    });
   }
 
   function flush() {
-    // 設定の入力中に描き直すと入力が消えるので、朝刊を出している時だけ描き直す。
-    store.flush().then(function (n) { if (n > 0 && state.tab === 'paper') render(); });
+    // 設定の入力中に描き直すと入力が消えるので、朝刊か予定を出している時だけ描き直す。
+    state.sending = true; // 「読み取り中」と「つながったら…」を出し分けるための印
+    return store.flush().then(function (n) {
+      state.sending = false;
+      state.events = store.savedEvents();
+      if (state.tab === 'plan' || (n > 0 && state.tab === 'paper')) render();
+    });
   }
 
   // ---------- 朝刊 ----------
@@ -108,10 +154,13 @@
 
   function eventsCard(p) {
     var c = card('今日の予定');
-    if (!p.events.length) { c.appendChild(el('p', {class: 'none', text: '予定はありません'})); return c; }
-    p.events.forEach(function (e) {
+    // 今日の朝刊なら、朝5時の写しではなく、今のカレンダーの中身を出す。
+    var list = p.date === store.today() && state.events
+      ? state.events.filter(function (e) { return e.date === p.date; }) : p.events;
+    if (!list.length) { c.appendChild(el('p', {class: 'none', text: '予定はありません'})); return c; }
+    list.forEach(function (e) {
       c.appendChild(el('div', {class: 'ev'},
-        el('span', {class: 'time', text: e.allDay ? '終日' : e.start + (e.end ? '–' + e.end : '')}),
+        el('span', {class: 'time', text: timeLabel(e)}),
         el('span', null, e.title, e.location ? el('span', {class: 'place', text: e.location}) : null)));
     });
     return c;
@@ -214,6 +263,279 @@
     return frag;
   }
 
+  // ---------- 入力の小さな画面（予定・よく使う予定・日付選び で共用） ----------
+
+  var dlg = null;
+
+  function closeDialog() { if (dlg) { dlg.close(); dlg.remove(); dlg = null; } }
+
+  // 今日・明日のボタンと、日付の入力欄。
+  function dateField(value) {
+    var today = store.today();
+    var input = el('input', {type: 'date', id: 'f-date', 'aria-label': '日付', min: shiftDate(today, -1), max: shiftDate(today, 730)});
+    input.value = value || '';
+    var quick = el('div', {class: 'quick'});
+    [['今日', today], ['明日', shiftDate(today, 1)], ['あさって', shiftDate(today, 2)]].forEach(function (q) {
+      quick.appendChild(el('button', {type: 'button', class: 'btn2', text: q[0], onclick: function () { input.value = q[1]; }}));
+    });
+    return {node: el('div', null, el('label', {for: 'f-date', text: '日付'}), input, quick), input: input};
+  }
+
+  function openDialog(heading, body, actions) {
+    closeDialog();
+    var err = el('p', {class: 'err', role: 'alert'});
+    var acts = el('div', {class: 'acts'});
+    actions.forEach(function (a) {
+      acts.appendChild(el('button', {type: 'button', class: a.kind || 'btn2', text: a.label, onclick: function () {
+        var problem = a.run();
+        if (problem) err.textContent = problem; else closeDialog();
+      }}));
+    });
+    acts.appendChild(el('button', {type: 'button', class: 'btn2', text: 'やめる', onclick: closeDialog}));
+    dlg = el('dialog', {class: 'dlg', 'aria-label': heading}, el('h2', {text: heading}));
+    body.forEach(function (b) { if (b) dlg.appendChild(b); });
+    dlg.appendChild(err); dlg.appendChild(acts);
+    // Esc などで閉じられた時の片づけ。あとから開いた別の画面を消さないよう、自分かどうかを確かめる。
+    var mine = dlg;
+    mine.addEventListener('close', function () { mine.remove(); if (dlg === mine) dlg = null; });
+    document.body.appendChild(dlg);
+    dlg.showModal();
+  }
+
+  // 予定を入れる・直す画面。onSave(予定) を呼ぶ。onDelete があれば「消す」も出す。
+  function openEventForm(heading, init, onSave, onDelete) {
+    var t = el('input', {type: 'text', id: 'f-title', maxlength: '100', autocomplete: 'off'});
+    t.value = init.title || '';
+    var date = dateField(init.date);
+    var allDay = el('input', {type: 'checkbox', id: 'f-allday'});
+    allDay.checked = !!init.allDay;
+    var start = el('input', {type: 'time', id: 'f-start', 'aria-label': '始まり'});
+    var end = el('input', {type: 'time', id: 'f-end', 'aria-label': '終わり'});
+    start.value = init.start || ''; end.value = init.end || '';
+    var lens = el('div', {class: 'quick'});
+    [[30, '30分'], [60, '1時間'], [120, '2時間']].forEach(function (l) {
+      lens.appendChild(el('button', {type: 'button', class: 'btn2', text: l[1], onclick: function () {
+        if (start.value) end.value = addMinutes(start.value, l[0]);
+      }}));
+    });
+    var times = el('div', null, el('span', {class: 'flabel', text: '時刻'}),
+      el('div', {class: 'times'}, start, '–', end), lens);
+    function sync() { times.hidden = allDay.checked; }
+    allDay.addEventListener('change', sync); sync();
+    start.addEventListener('change', function () { if (start.value && (!end.value || end.value <= start.value)) end.value = addMinutes(start.value, 60); });
+    var loc = el('input', {type: 'text', id: 'f-loc', maxlength: '100', autocomplete: 'off'});
+    loc.value = init.location || '';
+
+    var actions = [{label: '決定', kind: 'btn', run: function () {
+      var ev = {title: t.value.trim(), date: date.input.value, start: allDay.checked ? '' : start.value,
+                end: allDay.checked ? '' : end.value, allDay: allDay.checked, location: loc.value.trim()};
+      if (!ev.title) return '題名を入れてください';
+      if (!ev.date) return '日付を選んでください';
+      if (!ev.allDay && (!ev.start || !ev.end)) return '始まりと終わりの時刻を入れてください';
+      if (!ev.allDay && ev.start >= ev.end) return '終わりを、始まりより後にしてください';
+      onSave(ev);
+    }}];
+    if (onDelete) actions.push({label: '消す', kind: 'btn danger', run: function () {
+      if (!window.confirm('「' + (init.title || '') + '」を消しますか？')) return '消すのをやめました';
+      onDelete();
+    }});
+    openDialog(heading, [
+      el('label', {for: 'f-title', text: '題名'}), t,
+      date.node,
+      el('label', {class: 'check'}, allDay, '終日'),
+      times,
+      el('label', {for: 'f-loc', text: '場所（なくてもよい）'}), loc
+    ], actions);
+    if (!init.title) t.focus();
+  }
+
+  // よく使う予定を足す・直す画面。
+  function openPresetForm(index) {
+    var init = index == null ? {title: '', start: '', minutes: 60, location: ''} : state.presets[index];
+    var t = el('input', {type: 'text', id: 'p-title', maxlength: '100', autocomplete: 'off'});
+    t.value = init.title;
+    var allDay = el('input', {type: 'checkbox', id: 'p-allday'});
+    allDay.checked = index != null && !init.start;
+    var start = el('input', {type: 'time', id: 'p-start', 'aria-label': '始まり'});
+    start.value = init.start || '';
+    var len = el('select', {id: 'p-len', 'aria-label': '長さ'});
+    [[30, '30分'], [60, '1時間'], [90, '1時間半'], [120, '2時間'], [180, '3時間']].forEach(function (l) {
+      var o = el('option', {value: String(l[0]), text: l[1]});
+      if (l[0] === init.minutes) o.selected = true;
+      len.appendChild(o);
+    });
+    var times = el('div', null, el('span', {class: 'flabel', text: '始まりと長さ'}), el('div', {class: 'times'}, start, len));
+    function sync() { times.hidden = allDay.checked; }
+    allDay.addEventListener('change', sync); sync();
+    var loc = el('input', {type: 'text', id: 'p-loc', maxlength: '100', autocomplete: 'off'});
+    loc.value = init.location || '';
+
+    function save(list) { state.presets = list; store.setPresets(list); render(); flush(); }
+    var actions = [{label: '決定', kind: 'btn', run: function () {
+      var p = {title: t.value.trim(), start: allDay.checked ? '' : start.value, minutes: Number(len.value), location: loc.value.trim()};
+      if (!p.title) return '題名を入れてください';
+      if (!allDay.checked && !p.start) return '始まりの時刻を入れてください';
+      var list = state.presets.slice();
+      if (index == null) list.push(p); else list[index] = p;
+      if (list.length > 20) return 'よく使う予定は20個までです';
+      save(list);
+    }}];
+    if (index != null) actions.push({label: '消す', kind: 'btn danger', run: function () {
+      save(state.presets.filter(function (_, i) { return i !== index; }));
+    }});
+    openDialog(index == null ? 'よく使う予定を足す' : 'よく使う予定を直す', [
+      el('label', {for: 'p-title', text: '題名'}), t,
+      el('label', {class: 'check'}, allDay, '終日'),
+      times,
+      el('label', {for: 'p-loc', text: '場所（なくてもよい）'}), loc
+    ], actions);
+  }
+
+  // よく使う予定を押した時：日付だけ選ぶ。
+  function openPresetDate(p) {
+    var date = dateField(shiftDate(store.today(), 1));
+    openDialog(p.title + (p.start ? '　' + p.start + '–' + addMinutes(p.start, p.minutes) : '　終日'), [date.node], [
+      {label: '一覧に足す', kind: 'btn', run: function () {
+        if (!date.input.value) return '日付を選んでください';
+        store.addDraft({title: p.title, date: date.input.value, start: p.start, end: p.start ? addMinutes(p.start, p.minutes) : '',
+                        allDay: !p.start, location: p.location || ''});
+        render();
+      }}]);
+  }
+
+  // ---------- 予定 ----------
+
+  function inputCard() {
+    var ta = el('textarea', {'aria-label': '予定を言葉で入れる', maxlength: '500',
+      placeholder: '例：明日15時 歯医者、土曜10時 美容室、来週どこかで散髪',
+      oninput: function () { state.planText = ta.value; btn.disabled = !ta.value.trim(); }});
+    ta.value = state.planText;
+    var btn = el('button', {type: 'button', class: 'btn', text: '読み取る', disabled: !ta.value.trim(), onclick: function () {
+      store.readText(ta.value.trim());
+      state.planText = '';
+      render();
+      flush().then(render);
+    }});
+    var c = card('入れる', ta, el('div', {class: 'rowend'}, btn));
+    c.classList.add('plan');
+    if (store.waiting('parse')) {
+      c.appendChild(el('p', {class: 'status', role: 'status', text: state.sending ? '読み取り中…' : 'つながったら読み取ります'}));
+    }
+
+    var chips = el('div', {class: 'chips' + (state.editPresets ? ' editing' : '')}, el('span', {class: 'lbl', text: 'よく使う'}));
+    state.presets.forEach(function (p, i) {
+      chips.appendChild(el('button', {type: 'button', class: 'chip2', text: p.title,
+        'aria-label': p.title + (state.editPresets ? ' を直す' : ' を足す'),
+        onclick: function () { if (state.editPresets) openPresetForm(i); else openPresetDate(p); }}));
+    });
+    chips.appendChild(el('button', {type: 'button', class: 'btn2', text: '＋', 'aria-label': 'よく使う予定を足す', onclick: function () { openPresetForm(null); }}));
+    if (state.presets.length) {
+      chips.appendChild(el('button', {type: 'button', class: 'btn2', 'aria-pressed': String(state.editPresets), text: '編集',
+        onclick: function () { state.editPresets = !state.editPresets; render(); }}));
+    }
+    c.appendChild(chips);
+    if (state.editPresets) c.appendChild(el('p', {class: 'status', text: '直したい予定を押してください'}));
+
+    c.appendChild(el('button', {type: 'button', class: 'btn2 wide', text: '項目を選んで入れる', onclick: function () {
+      openEventForm('予定を入れる', {date: store.today(), start: '', end: '', allDay: false}, function (ev) { store.addDraft(ev); render(); });
+    }}));
+    return c;
+  }
+
+  function draftsCard() {
+    var list = store.drafts();
+    if (!list.length) return null;
+    var c = card('確認（' + list.length + '件）');
+    list.forEach(function (d) {
+      var box = el('div', {class: 'draft'});
+      var fixed = !d.candidates;
+      if (fixed && !d.problem) box.appendChild(el('div', {class: 'when', text: dayLabel(d.date) + ' ' + timeLabel(d)}));
+      box.appendChild(el('div', {class: 'what', text: d.title || '（題名なし）'}));
+      if (d.location) box.appendChild(el('div', {class: 'when', text: d.location}));
+      if (d.problem) box.appendChild(el('p', {class: 'warn', text: PROBLEMS[d.problem] + '。「直す」で入れてください'}));
+
+      if (d.candidates && d.candidates.length) {
+        var fs = el('fieldset', {class: 'cands'}, el('legend', {text: '空いている候補から選んでください'}));
+        d.candidates.forEach(function (cand, i) {
+          var radio = el('input', {type: 'radio', name: 'cand-' + d.id, onchange: function () { store.setDraft(d.id, {chosen: i}); render(); }});
+          radio.checked = d.chosen === i;
+          fs.appendChild(el('label', null, radio, dayLabel(cand.date) + ' ' + cand.start + '–' + cand.end));
+        });
+        box.appendChild(fs);
+      }
+
+      var ev = store.ready(d) ? store.eventOf(d) : null;
+      var hit = ev ? store.clashes(ev, state.events) : [];
+      if (hit.length) box.appendChild(el('p', {class: 'clash', text: '重なり：' + hit.join('、')}));
+
+      box.appendChild(el('div', {class: 'rowend'},
+        el('button', {type: 'button', class: 'btn2', text: '直す', 'aria-label': (d.title || '題名なし') + ' を直す', onclick: function () {
+          var init = ev || {title: d.title, date: d.date, start: d.start, end: d.end, allDay: d.allDay, location: d.location};
+          openEventForm('予定を直す', init, function (next) {
+            store.setDraft(d.id, Object.assign({}, next, {problem: null, candidates: null, chosen: null}));
+            render();
+          });
+        }}),
+        el('button', {type: 'button', class: 'btn2', text: '外す', 'aria-label': (d.title || '題名なし') + ' を外す', onclick: function () { store.dropDraft(d.id); render(); }})));
+      c.appendChild(box);
+    });
+    var n = list.filter(store.ready).length;
+    c.appendChild(el('button', {type: 'button', class: 'btn wide', text: n + '件を登録する', disabled: n === 0, onclick: function () {
+      store.register();
+      state.events = store.savedEvents();
+      render();
+      flush().then(render);
+    }}));
+    return c;
+  }
+
+  function upcomingCard() {
+    var c = card('これからの予定');
+    var list = state.events;
+    if (!list) {
+      c.appendChild(el('p', {class: 'none', text: state.eventsError ? (MESSAGES[state.eventsError] || MESSAGES.offline) : '読み込み中…'}));
+      return c;
+    }
+    var waiting = store.waiting('add') + store.waiting('update') + store.waiting('delete');
+    if (waiting) c.appendChild(el('p', {class: 'status', role: 'status', text: state.sending ? 'カレンダーに送っています…' : 'つながったらカレンダーに送ります（' + waiting + '件）'}));
+    else if (state.eventsFrom === 'cache') c.appendChild(el('p', {class: 'status', text: '保存済みを表示中'}));
+    if (!list.length) { c.appendChild(el('p', {class: 'none', text: '30日先まで予定はありません'})); return c; }
+
+    var today = store.today(), last = null;
+    list.forEach(function (e) {
+      if (e.date !== last) {
+        c.appendChild(el('p', {class: 'daylbl', text: (e.date === today ? '今日 ' : e.date === shiftDate(today, 1) ? '明日 ' : '') + dayLabel(e.date)}));
+        last = e.date;
+      }
+      var local = String(e.key).indexOf('local:') === 0;
+      c.appendChild(el('button', {type: 'button', class: 'evbtn',
+        'aria-label': dayLabel(e.date) + ' ' + timeLabel(e) + ' ' + e.title + (e.editable ? ' を直す' : ''),
+        onclick: function () {
+          if (local) { window.alert('この予定は、いまカレンダーに送っているところです。少し待ってから直してください。'); return; }
+          if (!e.editable) { window.alert('この予定は、くり返しの予定か、ほかのカレンダーの予定です。Google カレンダーで直してください。'); return; }
+          openEventForm('予定を直す', e,
+            function (next) { store.change(e.key, next); state.events = store.savedEvents(); render(); flush().then(render); },
+            function () { store.remove(e.key); state.events = store.savedEvents(); render(); flush().then(render); });
+        }},
+        el('span', {class: 'time', text: timeLabel(e)}),
+        el('span', null, e.title,
+          e.location ? el('span', {class: 'place', text: e.location}) : null,
+          local ? el('span', {class: 'lock', text: '送信待ち'}) : !e.editable ? el('span', {class: 'lock', text: '見るだけ'}) : null)));
+    });
+    return c;
+  }
+
+  function planView() {
+    var frag = document.createDocumentFragment();
+    frag.appendChild(el('div', {class: 'head'}, el('h1', {text: '予定'})));
+    if (!store.config()) { frag.appendChild(el('p', {class: 'msg', text: MESSAGES.config})); return frag; }
+    frag.appendChild(inputCard());
+    var d = draftsCard();
+    if (d) frag.appendChild(d);
+    frag.appendChild(upcomingCard());
+    return frag;
+  }
+
   // ---------- 設定・準備中 ----------
 
   function settingsView() {
@@ -224,7 +546,7 @@
     var form = el('form', {class: 'form', onsubmit: function (e) {
       e.preventDefault();
       store.setConfig({url: url.value, key: key.value});
-      state.saved = true; state.tab = 'paper'; state.date = store.today();
+      state.tab = 'paper'; state.date = store.today();
       load(); flush();
     }},
       el('label', {for: 'cfg-url', text: 'URL（Google Apps Script のウェブアプリ）'}), url,
@@ -250,29 +572,38 @@
 
   function render() {
     var view = document.getElementById('view'), tabs = document.getElementById('tabs');
-    var keep = document.activeElement && document.activeElement.getAttribute('aria-label');
+    var active = document.activeElement;
+    var keep = active && view.contains(active) && active.getAttribute('aria-label');
     view.replaceChildren(
       state.tab === 'paper' ? paperView() :
+      state.tab === 'plan' ? planView() :
       state.tab === 'settings' ? settingsView() :
       soonView(TABS.filter(function (t) { return t[0] === state.tab; })[0][1]));
     tabs.replaceChildren.apply(tabs, TABS.map(function (t) {
       return el('button', {type: 'button', 'aria-current': state.tab === t[0] ? 'page' : null, text: t[1],
         onclick: function () {
           state.tab = t[0];
-          if (t[0] === 'paper') { state.date = store.today(); load(); } else render();
+          if (t[0] === 'paper') { state.date = store.today(); load(); }
+          else if (t[0] === 'plan') loadPlan();
+          else render();
           window.scrollTo(0, 0);
         }});
     }));
     if (keep) { // 描き直しても、入力中の場所を保つ
-      var again = view.querySelector('[aria-label="' + keep + '"]');
+      var again = view.querySelector('[aria-label="' + keep.replace(/"/g, '\\"') + '"]');
       if (again) again.focus();
     }
   }
 
-  window.addEventListener('online', function () { flush(); if (state.tab === 'paper' && state.from !== 'net') load(); });
+  window.addEventListener('online', function () {
+    flush().then(function () { if (state.tab === 'plan') loadEvents(); });
+    if (state.tab === 'paper' && state.from !== 'net') load();
+  });
+  window.addEventListener('offline', function () { if (state.tab === 'plan') render(); });
   document.addEventListener('visibilitychange', function () {
     if (document.visibilityState !== 'visible') return;
     flush();
+    if (state.tab === 'plan') loadEvents();
     // 日をまたいで開き直した時は、今日の朝刊に切り替える
     if (state.tab === 'paper' && state.paper && state.paper.date !== store.today() && state.date === state.paper.date
         && shiftDate(state.date, 1) === store.today()) { state.date = store.today(); load(); }
