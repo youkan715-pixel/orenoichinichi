@@ -790,6 +790,7 @@
     var frag = document.createDocumentFragment(), st = state.day, today = store.today();
     frag.appendChild(el('div', {class: 'head'}, el('h1', {text: dayLabel(today) + ' のスケジュール'})));
     if (!store.config()) { frag.appendChild(el('p', {class: 'msg', text: MESSAGES.config})); return frag; }
+    if (canPin() && !pinOn() && store.pref('pin') !== false) frag.appendChild(pinCard());
     var d = st.data;
     if (!d || d.date !== today) {
       var why = {auth: MESSAGES.auth, none: '今日の時間割はまだありません', offline: MESSAGES.offline};
@@ -1495,6 +1496,63 @@
     return frag;
   }
 
+  // ---------- 通知欄の時間割 ----------
+  // 開いた時・時間割が変わった時に、今日のこれからの時間割を通知欄に出す（スワイプで消すまで残る）。
+  // 中身が変わった時だけ出し直し、音は鳴らさない。
+
+  var lastPin = '';
+  function canPin() { return 'Notification' in window && 'serviceWorker' in navigator; }
+  function pinOn() { return canPin() && Notification.permission === 'granted' && store.pref('pin') === true; }
+
+  function pinText(d) {
+    var nowHm = new Date(Date.now() + 9 * 3600e3).toISOString().slice(11, 16), ticks = d.schedule.ticks || {};
+    var left = d.schedule.blocks.filter(function (b) { return b.end > nowHm && !ticks[b.id]; });
+    var lines = left.slice(0, 10).map(function (b) { return b.start + '–' + b.end + ' ' + b.title; });
+    if (left.length > 10) lines.push('ほか ' + (left.length - 10) + '件');
+    if (d.reminders && d.reminders.length) lines.unshift('知らせ：' + d.reminders.map(function (r) { return r.title; }).join('、'));
+    return {title: '今日の時間割 ' + dayLabel(d.date) + (left.length ? '・次 ' + left[0].start + ' ' + left[0].title : ''),
+            body: lines.length ? lines.join('\n') : '今日の時間割は終わりです'};
+  }
+
+  function pinToday() {
+    if (!pinOn()) return;
+    var today = store.today(), d = state.day.data && state.day.data.date === today ? state.day.data : store.savedDay(today);
+    if (!d) return;
+    var t = pinText(d), key = t.title + '\n' + t.body;
+    if (key === lastPin) return;
+    lastPin = key;
+    navigator.serviceWorker.ready.then(function (reg) {
+      return reg.showNotification(t.title, {body: t.body, tag: 'today', renotify: false, silent: true, requireInteraction: true,
+        icon: 'icon.png', badge: 'icon.png', data: {page: 'schedule'}});
+    }).catch(function () { lastPin = ''; });
+  }
+
+  function unpin() {
+    lastPin = '';
+    if (!canPin()) return;
+    navigator.serviceWorker.ready.then(function (reg) { return reg.getNotifications({tag: 'today'}); })
+      .then(function (ns) { ns.forEach(function (n) { n.close(); }); }).catch(function () {});
+  }
+
+  function setPin(on) {
+    if (!on) { store.pref('pin', false); unpin(); render(); return; }
+    Notification.requestPermission().then(function (p) {
+      if (p !== 'granted') { openNote('通知が許可されていません', 'スマホの設定 → アプリ（Chrome）→ 通知 で、このページの通知を許可してから、もう一度押してください。'); return; }
+      store.pref('pin', true);
+      render();
+      store.day(store.today()).then(function () { lastPin = ''; pinToday(); });
+    });
+  }
+
+  function pinCard() {
+    if (!canPin()) return null;
+    var on = pinOn();
+    return card('通知欄の時間割',
+      el('p', {class: 'status', text: on ? '今日のこれからの時間割を、通知欄に出しています（アプリを開いた時・変えた時に新しくなります）。'
+        : '今日の時間割を、スマホの通知欄に出しておけます。'}),
+      el('button', {type: 'button', class: 'btn2 wide', text: on ? '通知欄に出すのをやめる' : '通知欄に出す', onclick: function () { setPin(!on); }}));
+  }
+
   // ---------- 設定・準備中 ----------
 
   function settingsView() {
@@ -1517,6 +1575,7 @@
     frag.appendChild(card('つなぎ先', form,
       el('p', {class: 'note', text: 'URL と合言葉は、このスマホの中にだけ保存されます。'})));
     frag.appendChild(card('送信待ち', el('p', {class: 'none', text: n ? n + '件（つながった時に送ります）' : 'ありません'})));
+    frag.appendChild(pinCard());
     frag.appendChild(daySettings());
     frag.appendChild(moneySettings());
     return frag;
@@ -1555,6 +1614,7 @@
           window.scrollTo(0, 0);
         }});
     }));
+    pinToday();
     if (keep) { // 描き直しても、入力中の場所を保つ
       var again = view.querySelector('[aria-label="' + keep.replace(/"/g, '\\"') + '"]');
       if (again) again.focus();
@@ -1572,6 +1632,8 @@
     if (state.tab === 'plan') loadEvents();
     if (state.tab === 'schedule') loadDay();
     if (state.tab === 'money' && !dlg) loadMoney();
+    lastPin = ''; // 通知欄から消されていても出し直す
+    if (pinOn() && state.tab !== 'schedule') store.day(store.today()).then(pinToday);
     // 日をまたいで開き直した時は、今日の朝刊に切り替える
     if (state.tab === 'paper' && state.paper && state.paper.date !== store.today() && state.date === state.paper.date
         && shiftDate(state.date, 1) === store.today()) { state.date = store.today(); load(); }
@@ -1581,5 +1643,6 @@
   if (location.hash === '#schedule') { state.tab = 'schedule'; loadDay(); }
   else if (location.hash === '#money') { state.tab = 'money'; loadMoney(); }
   else load();
+  if (pinOn() && state.tab !== 'schedule') store.day(store.today()).then(pinToday);
   flush();
 })();
