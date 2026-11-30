@@ -48,7 +48,10 @@
     money: {data: store.savedLedger(), from: null, error: null, loading: false},   // 家計簿
     moneyDraft: null,   // 書きかけの記録
     moneyPeriod: null,  // グラフの期間
-    moneyMore: false
+    moneyMore: false,
+    memo: store.savedMemo(), memoText: '',
+    drill: store.savedDrill(), drillShown: null,
+    receiptBusy: false
   };
   var loadToken = 0;
 
@@ -133,7 +136,8 @@
   }
 
   function loadPlan() {
-    state.events = store.savedEvents(); state.presets = store.savedPresets();
+    state.events = store.savedEvents(); state.presets = store.savedPresets(); state.memo = store.savedMemo();
+    loadMemo();
     render();
     loadEvents();
     store.presets().then(function (list) {
@@ -606,6 +610,7 @@
     var frag = document.createDocumentFragment();
     frag.appendChild(el('div', {class: 'head'}, el('h1', {text: '予定'})));
     if (!store.config()) { frag.appendChild(el('p', {class: 'msg', text: MESSAGES.config})); return frag; }
+    frag.appendChild(memoCard());
     frag.appendChild(inputCard());
     var d = draftsCard();
     if (d) frag.appendChild(d);
@@ -624,6 +629,7 @@
 
   function loadDay() {
     var today = store.today();
+    loadDrill();
     state.day = {data: store.savedDay(today), from: null, error: null, loading: true};
     render();
     return store.day(today).then(function (r) {
@@ -817,6 +823,7 @@
     if (r) frag.appendChild(r);
     frag.appendChild(blocksCard(d));
     frag.appendChild(reviewCard(d));
+    frag.appendChild(drillCard());
     var p = progressCard(d);
     if (p) frag.appendChild(p);
     return frag;
@@ -1050,6 +1057,131 @@
     return frag;
   }
 
+  // ---------- メモ（予定のページの上） ----------
+
+  function loadMemo() {
+    state.memo = store.savedMemo();
+    return store.memo().then(function (r) {
+      if (r.memo && !state.memoTyping) { state.memo = r.memo; if (state.tab === 'plan' && !dlg) render(); }
+    });
+  }
+
+  function saveMemo(list) {
+    state.memo = list;
+    store.setMemo(list);
+    render();
+    store.flush();
+  }
+
+  function memoCard() {
+    var list = state.memo || [], c = card('メモ');
+    var input = el('input', {type: 'text', maxlength: '100', autocomplete: 'off', 'aria-label': 'メモに足すこと', placeholder: '例：牛乳・電池'});
+    input.value = state.memoText || '';
+    input.addEventListener('input', function () { state.memoText = input.value; });
+    function add() {
+      var t = input.value.trim();
+      if (!t) return;
+      // 「、」や改行で区切れば、いくつも一度に足せる
+      var items = t.split(/[、,，\n]+/).map(function (x) { return x.trim(); }).filter(Boolean).map(function (x, i) {
+        return {id: newId(), text: x.slice(0, 100), done: false, at: Date.now() + i};
+      });
+      state.memoText = '';
+      saveMemo(items.concat(list));
+    }
+    input.addEventListener('keydown', function (e) { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); add(); } });
+    c.appendChild(el('div', {class: 'memoin'}, input, el('button', {type: 'button', class: 'btn', text: '足す', onclick: add})));
+    var open = list.filter(function (m) { return !m.done; }), done = list.filter(function (m) { return m.done; });
+    if (!list.length) c.appendChild(el('p', {class: 'none', text: '買う物・やることを書いておけます'}));
+    open.concat(done).forEach(function (m) {
+      var box = el('input', {type: 'checkbox', 'aria-label': m.text + ' を済みにする', onchange: function () {
+        saveMemo(list.map(function (x) { return x.id === m.id ? Object.assign({}, x, {done: box.checked}) : x; }));
+      }});
+      box.checked = m.done;
+      c.appendChild(el('label', {class: 'memo' + (m.done ? ' done' : '')}, box, el('span', {text: m.text})));
+    });
+    if (done.length) c.appendChild(el('button', {type: 'button', class: 'btn2 wide', text: '済みの ' + done.length + '件を消す', onclick: function () {
+      saveMemo(list.filter(function (x) { return !x.done; }));
+    }}));
+    return c;
+  }
+
+  // ---------- 英語の復習（ふりかえりの横） ----------
+
+  function loadDrill() {
+    state.drill = store.savedDrill();
+    return store.drill().then(function (r) {
+      if (r.drill) { state.drill = r.drill; if (state.tab === 'schedule' && !dlg) render(); }
+    });
+  }
+
+  function drillCard() {
+    var d = state.drill, c = card('英語の復習');
+    if (!d) { c.appendChild(el('p', {class: 'none', text: '読み込み中…'})); return c; }
+    var x = d.items[0];
+    if (!x) {
+      c.appendChild(el('p', {class: 'none', text: d.answered ? '今日の復習は終わりです（' + d.answered + '問）' : '今日の復習はありません（朝刊の次の日から出ます）'}));
+      return c;
+    }
+    c.appendChild(el('p', {class: 'lock', text: (x.kind === 'phrase' ? 'フレーズ' : '英作文') + '・残り ' + d.items.length + '問'}));
+    c.appendChild(el('p', {class: 'dq', text: x.prompt}));
+    if (x.scene) c.appendChild(el('p', {class: 'lock', text: x.scene}));
+    if (state.drillShown !== x.id) {
+      c.appendChild(el('button', {type: 'button', class: 'btn2 wide', text: '答えを見る', onclick: function () { state.drillShown = x.id; render(); }}));
+      return c;
+    }
+    c.appendChild(el('p', {class: 'da', text: x.answer}));
+    if (x.example) c.appendChild(el('p', {class: 'lock', text: x.example}));
+    function answer(ok) {
+      store.drillAnswer(x.id, ok);
+      state.drill = store.savedDrill() || {items: d.items.slice(1), answered: (d.answered || 0) + 1};
+      state.drillShown = null;
+      render();
+      store.flush();
+    }
+    c.appendChild(el('div', {class: 'two'},
+      el('button', {type: 'button', class: 'btn2', text: '忘れてた', onclick: function () { answer(false); }}),
+      el('button', {type: 'button', class: 'btn', text: '覚えてた', onclick: function () { answer(true); }})));
+    return c;
+  }
+
+  // ---------- レシート（家計簿の記録） ----------
+
+  // 写真を長い辺 1280px の JPEG に小さくして、base64 にする。
+  function shrinkImage(file) {
+    return new Promise(function (ok, ng) {
+      var url = URL.createObjectURL(file), img = new Image();
+      img.onload = function () {
+        var k = Math.min(1, 1280 / Math.max(img.width, img.height)), cv = document.createElement('canvas');
+        cv.width = Math.round(img.width * k); cv.height = Math.round(img.height * k);
+        cv.getContext('2d').drawImage(img, 0, 0, cv.width, cv.height);
+        URL.revokeObjectURL(url);
+        ok(cv.toDataURL('image/jpeg', 0.75).split(',')[1]);
+      };
+      img.onerror = function () { URL.revokeObjectURL(url); ng(new Error('image')); };
+      img.src = url;
+    });
+  }
+
+  function receiptButton(d) {
+    var pick = el('input', {type: 'file', accept: 'image/*', capture: 'environment', class: 'hide', 'aria-label': 'レシートの写真'});
+    pick.addEventListener('change', function () {
+      var f = pick.files && pick.files[0];
+      if (!f) return;
+      d.note = 'レシートを読み取っています…'; state.receiptBusy = true; render();
+      shrinkImage(f).then(function (b64) { return store.receipt(b64, 'image/jpeg'); }).then(function (r) {
+        state.receiptBusy = false;
+        if (!r.draft) { d.note = '!' + (r.error === 'offline' ? '電波がないため、読み取れませんでした' : '読み取れませんでした。手で入れてください'); render(); return; }
+        d.kind = 'out';
+        if (r.draft.amount) d.amount = String(r.draft.amount);
+        if (r.draft.cat) d.cat = r.draft.cat;
+        d.memo = r.draft.memo || d.memo; d.date = r.draft.date || d.date;
+        d.note = '読み取りました。中身を確かめて「記録する」を押してください' + (r.draft.amount ? '' : '（金額は読めませんでした）');
+        render();
+      }).catch(function () { state.receiptBusy = false; d.note = '!写真を開けませんでした'; render(); });
+    });
+    return el('label', {class: 'btn2 wide receipt' + (state.receiptBusy ? ' busy' : '')}, pick, state.receiptBusy ? '読み取り中…' : '📷 レシートを撮って入れる');
+  }
+
   // ---------- 家計簿 ----------
 
   var KIND_LABELS = [['out', '支出'], ['in', '収入'], ['move', '振替']];
@@ -1110,6 +1242,7 @@
       seg.appendChild(el('button', {type: 'button', 'aria-pressed': d.kind === k[0] ? 'true' : 'false', text: k[1], onclick: function () { d.kind = k[0]; d.note = ''; render(); }}));
     });
     c.appendChild(seg);
+    if (d.kind === 'out') c.appendChild(receiptButton(d));
     var amount = el('input', {type: 'text', inputmode: 'numeric', class: 'yen', 'aria-label': '金額', placeholder: '0', autocomplete: 'off',
       oninput: function () { d.amount = amount.value; }});
     amount.value = d.amount;

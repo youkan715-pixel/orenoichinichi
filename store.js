@@ -51,7 +51,7 @@ function createStore(env) {
     var cutoff = new Date(Date.parse(today() + 'T00:00:00Z') - KEEP_DAYS * 86400e3).toISOString().slice(0, 10);
     var old = [];
     for (var i = 0; i < storage.length; i++) {
-      var m = /^daily-v1:(?:paper|answer|day):(\d{4}-\d{2}-\d{2})/.exec(storage.key(i) || '');
+      var m = /^daily-v1:(?:paper|answer|day|drill):(\d{4}-\d{2}-\d{2})/.exec(storage.key(i) || '');
       if (m && m[1] < cutoff) old.push(storage.key(i));
     }
     old.forEach(function (k) { storage.removeItem(k); });
@@ -107,7 +107,9 @@ function createStore(env) {
     tick: {fields: function (it) { return {date: it.date, blockId: it.blockId, on: it.on}; }},
     review: {fields: function (it) { return {date: it.date, actual: it.actual, memo: it.memo}; }},
     entry: {fields: function (it) { return {entry: it.entry}; }, ok: function (it, r) { if (r.data) write('ledger', r.data); }},
-    delEntry: {fields: function (it) { return {id: it.entryId}; }, ok: function (it, r) { if (r.data) write('ledger', r.data); }}
+    delEntry: {fields: function (it) { return {id: it.entryId}; }, ok: function (it, r) { if (r.data) write('ledger', r.data); }},
+    setMemo: {fields: function (it) { return {memo: it.memo}; }},
+    drillAnswer: {fields: function (it) { return {id: it.itemId, ok: it.ok}; }}
   };
 
   // 送信待ちを古い順に送る。送れた件数を返す。
@@ -207,6 +209,51 @@ function createStore(env) {
     if (!r || !r.ok) return {ok: false, error: (r && r.error) || 'offline'};
     write('settings', cfg);
     return {ok: true};
+  }
+
+  // ---------- メモ ----------
+
+  // 手元のメモをすぐ書きかえ、あとで丸ごと送る（最後に送ったものが残る）。
+  function memoList() { return read('memo') || []; }
+  async function memo() {
+    await flush();
+    if (outbox().some(function (x) { return x.kind === 'setMemo'; })) return {memo: memoList(), from: 'cache'};   // まだ送れていない分を優先
+    var r = await fetchSaved('memo', {}, 'memo', 'memo');
+    if (!r.memo) r.memo = memoList();
+    return r;
+  }
+  function setMemo(list) {
+    write('memo', list);
+    replaceQueued(function (x) { return x.kind === 'setMemo'; }, {kind: 'setMemo', id: env.uuid(), memo: list});
+  }
+
+  // ---------- 英語の復習 ----------
+
+  async function drill() {
+    await flush();
+    var key = 'drill:' + today(), r = await fetchSaved('drill', {}, key, 'drill');
+    if (r.drill) r.drill = dropAnswered(r.drill);
+    return r;
+  }
+  function dropAnswered(d) {
+    var done = outbox().filter(function (x) { return x.kind === 'drillAnswer'; }).map(function (x) { return x.itemId; });
+    return Object.assign({}, d, {items: d.items.filter(function (x) { return done.indexOf(x.id) < 0; })});
+  }
+  function drillAnswer(id, ok) {
+    var key = 'drill:' + today(), d = read(key);
+    if (d) write(key, Object.assign({}, d, {items: d.items.filter(function (x) { return x.id !== id; }), answered: (d.answered || 0) + 1}));
+    replaceQueued(function (x) { return x.kind === 'drillAnswer' && x.itemId === id; }, {kind: 'drillAnswer', id: env.uuid(), itemId: id, ok: ok});
+  }
+
+  // ---------- レシート ----------
+
+  // 写真を読み取ってもらう（つながっている時だけ）。返すのは記録の下書き。
+  async function receipt(image, mime) {
+    if (!config()) return {draft: null, error: 'config'};
+    var r;
+    try { r = await call('receipt', {image: image, mime: mime}); } catch (e) { return {draft: null, error: 'offline'}; }
+    if (!r || !r.ok) return {draft: null, error: (r && r.error) || 'offline'};
+    return {draft: r.draft};
   }
 
   // ---------- 家計簿 ----------
@@ -358,6 +405,13 @@ function createStore(env) {
   }
 
   return {
+    memo: memo,
+    savedMemo: memoList,
+    setMemo: setMemo,
+    drill: drill,
+    savedDrill: function () { var d = read('drill:' + today()); return d ? dropAnswered(d) : null; },
+    drillAnswer: drillAnswer,
+    receipt: receipt,
     ledger: ledger,
     savedLedger: function () { return overlayLedger(read('ledger')); },
     pref: function (name, value) { if (value === undefined) return read('pref:' + name); write('pref:' + name, value); },
