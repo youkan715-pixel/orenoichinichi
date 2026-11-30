@@ -659,25 +659,37 @@
     });
   }
 
+  // 臨時タスクを、いくつでもまとめて足して、最後に1回だけ作り直す。
   function openTaskForm() {
-    var name = el('input', {type: 'text', id: 't-name', maxlength: '100', autocomplete: 'off'});
-    var len = el('select', {id: 't-len', 'aria-label': 'かかる時間'});
-    [15, 30, 45, 60, 90, 120, 180, 240].forEach(function (m) {
-      var o = el('option', {value: String(m), text: hours(m)});
-      if (m === 30) o.selected = true;
-      len.appendChild(o);
-    });
-    var due = el('input', {type: 'date', id: 't-due', min: store.today()});
+    var rows = [], list = el('div', {class: 'trows'});
+    function addRow() {
+      var k = rows.length + 1;
+      var name = el('input', {type: 'text', maxlength: '100', autocomplete: 'off', 'aria-label': k + '件目のやること', placeholder: 'やること'});
+      var len = el('select', {'aria-label': k + '件目のかかる時間'});
+      [15, 30, 45, 60, 90, 120, 180, 240].forEach(function (m) {
+        var o = el('option', {value: String(m), text: hours(m)});
+        if (m === 30) o.selected = true;
+        len.appendChild(o);
+      });
+      var due = el('input', {type: 'date', min: store.today(), 'aria-label': k + '件目の期限（なくてもよい）'});
+      rows.push({name: name, len: len, due: due});
+      list.appendChild(el('div', {class: 'trowin'}, el('span', {class: 'flabel', text: k + '件目'}), name,
+        el('div', {class: 'two'}, len, due)));
+      name.focus();
+    }
+    addRow();
     openDialog('臨時タスクを足す', [
-      el('label', {for: 't-name', text: 'やること'}), name,
-      el('label', {for: 't-len', text: 'かかる時間'}), len,
-      el('label', {for: 't-due', text: '期限（なくてもよい）'}), due
+      list,
+      el('p', {class: 'lock', text: '期限は、なくてもかまいません。'}),
+      el('button', {type: 'button', class: 'btn2 wide', text: '＋ もう1つ', onclick: addRow})
     ], [{label: '足して作り直す', kind: 'btn', run: function () {
-      var n = name.value.trim();
-      if (!n) return 'やることを入れてください';
-      changeSettings(function (cfg) { cfg.tasks.push({id: newId(), name: n, minutes: Number(len.value), due: due.value}); }, true);
+      var tasks = rows.filter(function (r) { return r.name.value.trim(); }).map(function (r) {
+        return {id: newId(), name: r.name.value.trim(), minutes: Number(r.len.value), due: r.due.value};
+      });
+      if (!tasks.length) return 'やることを1つ以上入れてください';
+      changeSettings(function (cfg) { cfg.tasks = cfg.tasks.concat(tasks); }, true);
     }}]);
-    name.focus();
+    rows[0].name.focus();
   }
 
   function remindersCard(d) {
