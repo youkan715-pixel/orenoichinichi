@@ -10,7 +10,7 @@
     uuid: function () { return crypto.randomUUID(); }
   });
 
-  var TABS = [['paper', '朝刊'], ['plan', '予定'], ['schedule', 'スケジュール'], ['money', '家計簿'], ['settings', '設定']];
+  var TABS = [['paper', '朝刊'], ['plan', '予定'], ['schedule', 'スケジュール'], ['money', '家計簿'], ['meal', 'ごはん'], ['settings', '設定']];
   var WEEK = ['日', '月', '火', '水', '木', '金', '土'];
   var KEEP_DAYS = 7;
   var MESSAGES = {
@@ -51,7 +51,9 @@
     moneyMore: false,
     memo: store.savedMemo(), memoText: '',
     drill: store.savedDrill(), drillShown: null,
-    receiptBusy: false
+    receiptBusy: false,
+    meal: {data: store.savedMeal(), from: null, error: null, loading: false},   // ごはん
+    mealSub: 'week', mealBusy: '', mealNote: '', mealOpen: {}, mealPref: null
   };
   var loadToken = 0;
 
@@ -124,6 +126,7 @@
       if (!same || r.from === 'cache') render(); // 中身が同じなら描き直さない（書きかけを邪魔しない）
     });
     if (date === store.today()) loadEvents(); // 朝刊の「今日の予定」を今の中身にする
+    if (date === store.today()) store.meal().then(function (r) { if (r.from === 'net' && state.tab === 'paper' && state.date === store.today()) render(); });
   }
 
   function loadEvents() {
@@ -279,6 +282,8 @@
       return frag;
     }
     if (state.from === 'cache') frag.appendChild(el('span', {class: 'badge', text: '保存済みを表示中'}));
+    var mealCard = state.date === today ? mealTodayCard() : null;
+    if (mealCard) frag.appendChild(mealCard);
     frag.appendChild(weatherCard(p));
     frag.appendChild(eventsCard(p));
     frag.appendChild(newsCard(p));
@@ -1735,6 +1740,252 @@
 
   // ---------- 全体 ----------
 
+  // ---------- ごはん ----------
+
+  var MEAL_SUBS = [['week', '今週'], ['shop', '買い物'], ['book', 'レシピ帳'], ['pref', '好み']];
+  var MEAL_ERRORS = {config: '設定で URL と合言葉を入れてください', auth: '合言葉が違います', offline: '電波がないため、今はできません',
+    fail: '作れませんでした。少し待ってから、もう一度押してください', none: 'その料理が見つかりません', bad: '週が変わりました。開き直してください'};
+
+  function loadMeal() {
+    state.meal = {data: store.savedMeal(), from: null, error: null, loading: true};
+    render();
+    return store.meal().then(function (r) {
+      state.meal = {data: r.data || state.meal.data, from: r.from || null, error: r.data ? null : r.error, loading: false};
+      if (state.tab === 'meal') render();
+    });
+  }
+
+  function mealRecipe(id) {
+    var d = state.meal.data;
+    return (d && d.recipes.filter(function (r) { return r.id === id; })[0]) || null;
+  }
+
+  // 今週の中で食べる曜日（土曜に作った分の2日目は、次の週の日曜なので入れない）。
+  function eatThisWeek(day) { return day.cook === '土' ? ['土'] : day.eat; }
+  function eatLabel(day) { return day.cook === '土' ? '土・次の日曜' : day.eat.join('・'); }
+
+  function mealMd(ymd) { var p = ymd.split('-'); return Number(p[1]) + '/' + Number(p[2]); }
+
+  // 変更1件。手元にすぐ出して、あとで送る。
+  function mealChange(op) {
+    store.mealOp(op);
+    state.meal.data = store.savedMeal();
+    render();
+    store.flush().then(function () { state.meal.data = store.savedMeal(); if (state.tab === 'meal') render(); });
+  }
+
+  // 献立づくり・別のにする。終わるまで、ほかのボタンは押せない。
+  function mealAsk(label, run) {
+    state.mealBusy = label; state.mealNote = '';
+    render();
+    run().then(function (r) {
+      state.mealBusy = '';
+      if (r.data) state.meal.data = r.data; else state.mealNote = MEAL_ERRORS[r.error] || MEAL_ERRORS.fail;
+      render();
+    });
+  }
+
+  function makePlan() {
+    var d = state.meal.data;
+    if (d && d.plan && !window.confirm('今週の献立を作り直しますか？ 今の献立と買い物リストは置きかわります（作った料理はレシピ帳に残ります）。')) return;
+    mealAsk('献立を作っています。1〜2分かかります…', store.mealPlan);
+  }
+
+  function rateChips(r) {
+    var box = el('div', {class: 'chips', role: 'group', 'aria-label': r.name + 'の評価'});
+    [['tasty', 'うまい'], ['easy', '楽'], ['again', 'また作る']].forEach(function (k) {
+      box.appendChild(el('button', {type: 'button', class: 'chip', 'aria-pressed': r[k[0]] ? 'true' : 'false', text: k[1],
+        onclick: function () { var op = {type: 'rate', id: r.id, tasty: r.tasty, easy: r.easy, again: r.again}; op[k[0]] = !r[k[0]]; mealChange(op); }}));
+    });
+    box.appendChild(el('button', {type: 'button', class: 'btn2', text: '作った（' + (r.made || 0) + '回）',
+      onclick: function () { mealChange({type: 'made', id: r.id, made: (r.made || 0) + 1}); }}));
+    return box;
+  }
+
+  // 料理1品。開くと材料と手順。
+  function dishBlock(ref, extra) {
+    var r = mealRecipe(ref.id);
+    var key = 'dish:' + ref.id;
+    var box = el('details', {class: 'dish', open: !!state.mealOpen[key], ontoggle: function () { state.mealOpen[key] = box.open; }});
+    box.appendChild(el('summary', null, el('span', {text: (r ? r.name : ref.name)}), r && !r.made ? el('span', {class: 'tag-new', text: '新'}) : null));
+    if (!r) { box.appendChild(el('p', {class: 'status', text: 'レシピ帳に見つかりません'})); return box; }
+    box.appendChild(el('p', {class: 'status', text: r.kind + '・約' + r.minutes + '分・1食 ' + r.kcal + 'kcal・たんぱく質' + r.protein + 'g・塩分' + r.salt + 'g（目安）'}));
+    if (r.ingredients && r.ingredients.length) {
+      var ul = el('ul', {class: 'ingr'});
+      r.ingredients.forEach(function (g) { ul.appendChild(el('li', {text: g.name + (g.amount ? '　' + g.amount : '')})); });
+      box.appendChild(ul);
+    }
+    var ol = el('ol', {class: 'steps'});
+    (r.steps || []).forEach(function (s) { ol.appendChild(el('li', {text: s})); });
+    box.appendChild(ol);
+    box.appendChild(el('p', {class: 'status', text: '冷蔵で2日。食べる前にレンジで温め直します。'}));
+    box.appendChild(rateChips(r));
+    if (extra) box.appendChild(extra);
+    return box;
+  }
+
+  function mealWeekView(d) {
+    var frag = document.createDocumentFragment(), busy = !!state.mealBusy;
+    if (!d.plan) {
+      frag.appendChild(card('今週の献立',
+        el('p', {class: 'status', text: 'まだありません。ボタンを押すと、レンジだけで作れる1週間の献立と買い物リストができます。'}),
+        el('button', {type: 'button', class: 'btn wide', disabled: busy, text: '献立を作る', onclick: makePlan})));
+      return frag;
+    }
+    var eaten = [];
+    d.plan.days.forEach(function (day) {
+      eaten = eaten.concat(eatThisWeek(day));
+      var c = card(day.cook + '曜に作る → ' + eatLabel(day) + 'の夜');
+      day.dishes.forEach(function (ref, i) {
+        c.appendChild(dishBlock(ref, el('button', {type: 'button', class: 'btn2', disabled: busy, text: '別のにする',
+          onclick: function () { mealAsk('「' + ref.name + '」の代わりを考えています…', function () { return store.mealSwap(day.cook, i); }); }})));
+      });
+      frag.appendChild(c);
+    });
+    var free = WEEK.filter(function (w) { return eaten.indexOf(w) < 0; });
+    var other = card('朝・昼・自由な夜');
+    if (d.plan.breakfast.items.length) other.appendChild(el('p', null, el('b', {text: '朝　'}), d.plan.breakfast.items.join('・') + (d.plan.breakfast.note ? '（' + d.plan.breakfast.note + '）' : '')));
+    if (d.plan.lunch.length) {
+      other.appendChild(el('p', null, el('b', {text: '昼に買うなら'})));
+      var ul = el('ul', {class: 'ingr'});
+      d.plan.lunch.forEach(function (x) { ul.appendChild(el('li', {text: x})); });
+      other.appendChild(ul);
+    }
+    if (free.length) other.appendChild(el('p', null, el('b', {text: '自由な夜　'}), free.join('・') + '（外食・残り物など）'));
+    frag.appendChild(other);
+    var n = d.plan.nutrition || {};
+    frag.appendChild(card('栄養の目安（1日）',
+      el('p', {class: 'marks', text: 'たんぱく質 ' + (n.protein || '－') + '　野菜 ' + (n.veg || '－') + '　塩分 ' + (n.salt || '－')}),
+      n.note ? el('p', {class: 'status', text: n.note}) : null));
+    frag.appendChild(el('button', {type: 'button', class: 'btn2 wide', disabled: busy, text: '献立を作り直す', onclick: makePlan}));
+    return frag;
+  }
+
+  function mealShopView(d) {
+    var frag = document.createDocumentFragment();
+    if (!d.shop.length) { frag.appendChild(el('p', {class: 'msg', text: '献立を作ると、ここに買い物リストが出ます'})); return frag; }
+    var sections = [];
+    d.shop.forEach(function (s) { if (sections.indexOf(s.section) < 0) sections.push(s.section); });
+    sections.forEach(function (sec) {
+      var c = card(sec);
+      d.shop.filter(function (s) { return s.section === sec; }).forEach(function (s) {
+        var box = el('input', {type: 'checkbox', 'aria-label': s.name + 'を買った', onchange: function () { mealChange({type: 'check', id: s.id, done: box.checked}); }});
+        box.checked = !!s.done;
+        var price = el('input', {type: 'text', inputmode: 'numeric', class: 'price', 'aria-label': s.name + 'の値段', autocomplete: 'off',
+          onchange: function () { mealChange({type: 'price', id: s.id, price: price.value}); }});
+        price.value = String(s.price);
+        c.appendChild(el('div', {class: 'shoprow' + (s.done ? ' done' : '')},
+          el('label', null, box, el('span', {text: s.name}), el('span', {class: 'status', text: s.amount})), price, el('span', {class: 'status', text: '円'})));
+      });
+      frag.appendChild(c);
+    });
+    frag.appendChild(card('合計の目安',
+      el('p', {class: 'marks', text: d.total.toLocaleString('ja-JP') + '円（予算 ' + d.settings.budget.toLocaleString('ja-JP') + '円）'}),
+      el('p', {class: 'status', text: '値段を直すと、次の週からその値段で見積もります。'}),
+      el('button', {type: 'button', class: 'btn wide', text: '家計簿につける', onclick: function () {
+        state.moneyDraft = null;
+        var m = moneyDraft();
+        m.kind = 'out'; m.amount = String(d.total); m.cat = 'food'; m.memo = '食材（週のまとめ買い）';
+        m.note = '金額は目安です。レシートの金額に直してから記録してください';
+        state.tab = 'money'; loadMoney(); window.scrollTo(0, 0);
+      }})));
+    return frag;
+  }
+
+  function mealBookView(d) {
+    var frag = document.createDocumentFragment();
+    if (!d.recipes.length) { frag.appendChild(el('p', {class: 'msg', text: '献立を作ると、料理がここにたまります'})); return frag; }
+    var score = function (r) { return (r.again ? 4 : 0) + (r.tasty ? 2 : 0) + (r.easy ? 1 : 0); };
+    var list = d.recipes.slice().sort(function (a, b) { return score(b) - score(a) || (b.made || 0) - (a.made || 0); });
+    var c = card('レシピ帳（' + list.length + '品）');
+    list.forEach(function (r) { c.appendChild(dishBlock({id: r.id, name: r.name})); });
+    frag.appendChild(c);
+    return frag;
+  }
+
+  function mealPrefView(d) {
+    var s = d.settings, f = state.mealPref;
+    if (!f) f = state.mealPref = {goal: s.goal, budget: String(s.budget), cookDays: s.cookDays.slice(), watt: String(s.watt), avoid: s.avoid};
+    var c = card('好み');
+    c.appendChild(el('span', {class: 'flabel', text: '体の目標'}));
+    var seg = el('div', {class: 'seg', role: 'group', 'aria-label': '体の目標'});
+    ['減らす', '保つ', '増やす'].forEach(function (g) {
+      seg.appendChild(el('button', {type: 'button', 'aria-pressed': f.goal === g ? 'true' : 'false', text: g, onclick: function () { f.goal = g; render(); }}));
+    });
+    c.appendChild(seg);
+    c.appendChild(el('span', {class: 'flabel', text: '作る曜日（その日と次の日の夜に食べる）'}));
+    var days = el('div', {class: 'chips', role: 'group', 'aria-label': '作る曜日'});
+    WEEK.forEach(function (w) {
+      days.appendChild(el('button', {type: 'button', class: 'chip', 'aria-pressed': f.cookDays.indexOf(w) >= 0 ? 'true' : 'false', text: w, onclick: function () {
+        var i = f.cookDays.indexOf(w);
+        if (i >= 0) f.cookDays.splice(i, 1); else f.cookDays.push(w);
+        render();
+      }}));
+    });
+    c.appendChild(days);
+    function field(id, label, key, numeric) {
+      var input = el('input', {type: 'text', id: id, inputmode: numeric ? 'numeric' : null, autocomplete: 'off', oninput: function () { f[key] = input.value; }});
+      input.value = f[key];
+      return el('label', {for: id}, el('span', {class: 'flabel', text: label}), input);
+    }
+    c.appendChild(el('div', {class: 'two'}, field('mp-budget', '1週間の予算（円）', 'budget', true), field('mp-watt', 'レンジのW数', 'watt', true)));
+    c.appendChild(field('mp-avoid', '苦手な物・アレルギー（なくてもよい）', 'avoid', false));
+    var note = el('p', {class: 'warnline', role: 'status'});
+    c.appendChild(note);
+    c.appendChild(el('button', {type: 'button', class: 'btn wide', text: '保存', onclick: function () {
+      if (!f.cookDays.length) { note.textContent = '作る曜日を1つ以上選んでください'; return; }
+      if (!/^\d+$/.test(String(f.budget).replace(/[,円]/g, '').trim()) || !/^\d+$/.test(String(f.watt).trim())) { note.textContent = '予算とW数は数字で入れてください'; return; }
+      mealChange({type: 'settings', values: {goal: f.goal, budget: f.budget, cookDays: f.cookDays.join(','), watt: f.watt, avoid: f.avoid}});
+      state.mealPref = null;
+      state.mealNote = '好みを保存しました。次に献立を作る時から使います';
+      render();
+    }}));
+    return c;
+  }
+
+  function mealView() {
+    var frag = document.createDocumentFragment(), m = state.meal, d = m.data;
+    frag.appendChild(el('div', {class: 'head'}, el('h1', {text: 'ごはん'})));
+    var seg = el('div', {class: 'seg', role: 'group', 'aria-label': 'ごはんの中の切りかえ'});
+    MEAL_SUBS.forEach(function (t) {
+      seg.appendChild(el('button', {type: 'button', 'aria-pressed': state.mealSub === t[0] ? 'true' : 'false', text: t[1],
+        onclick: function () { state.mealSub = t[0]; state.mealNote = ''; render(); }}));
+    });
+    frag.appendChild(seg);
+    if (!d) { frag.appendChild(el('p', {class: 'msg', text: m.loading ? '読み込み中…' : MEAL_ERRORS[m.error] || MEAL_ERRORS.offline})); return frag; }
+    var end = d.week ? mealMd(shiftDate(d.week, 6)) : '';
+    frag.appendChild(el('p', {class: 'status meal-sum', text: mealMd(d.week) + '〜' + end + '　食費の目安 ' + d.total.toLocaleString('ja-JP') + '円 ／ 予算 ' +
+      d.settings.budget.toLocaleString('ja-JP') + '円' + (d.pending ? '　（送信待ち ' + d.pending + '件）' : '') + (m.from === 'cache' ? '　保存済みを表示中' : '')}));
+    if (state.mealBusy) frag.appendChild(el('p', {class: 'busyline', role: 'status', text: state.mealBusy}));
+    if (state.mealNote) frag.appendChild(el('p', {class: /作れません|電波|違い|見つかり|変わり|入れて/.test(state.mealNote) ? 'warnline' : 'status', role: 'status', text: state.mealNote}));
+    if (d.week !== store.mealWeek()) {
+      frag.appendChild(el('p', {class: 'msg', text: '週が変わりました'}));
+      frag.appendChild(el('button', {type: 'button', class: 'btn wide', text: '今週を読み込む', onclick: loadMeal}));
+      return frag;
+    }
+    frag.appendChild(state.mealSub === 'shop' ? mealShopView(d) : state.mealSub === 'book' ? mealBookView(d) : state.mealSub === 'pref' ? mealPrefView(d) : mealWeekView(d));
+    return frag;
+  }
+
+  // 朝刊のいちばん上：今日作るもの・今夜食べるもの。
+  function mealTodayCard() {
+    var d = store.savedMeal(), today = store.today(), w = WEEK[new Date(today + 'T00:00:00Z').getUTCDay()];
+    function go() { state.tab = 'meal'; state.mealSub = 'week'; loadMeal(); window.scrollTo(0, 0); }
+    if (!d || d.week !== store.mealWeek() || !d.plan) {
+      if (w !== '日' && !(d && d.week === store.mealWeek())) return null;
+      return card('ごはん', el('p', {class: 'status', text: '今週の献立がまだありません。'}), el('button', {type: 'button', class: 'btn2 wide', text: 'ごはんを開く', onclick: go}));
+    }
+    var names = function (day) { return day.dishes.map(function (x) { return x.name; }).join('・'); };
+    var cook = d.plan.days.filter(function (x) { return x.cook === w; })[0];
+    var eat = d.plan.days.filter(function (x) { return eatThisWeek(x).indexOf(w) >= 0; })[0];
+    if (!cook && !eat) return null;
+    var c = card('ごはん');
+    if (cook) c.appendChild(el('p', null, el('b', {text: '今日作る　'}), names(cook)));
+    else c.appendChild(el('p', null, el('b', {text: '今夜　'}), names(eat) + '（作り置きを温める）'));
+    c.appendChild(el('button', {type: 'button', class: 'btn2 wide', text: '作り方を見る', onclick: go}));
+    return c;
+  }
+
   function render() {
     var view = document.getElementById('view'), tabs = document.getElementById('tabs');
     var active = document.activeElement;
@@ -1745,6 +1996,7 @@
       state.tab === 'schedule' ? scheduleView() :
       state.tab === 'settings' ? settingsView() :
       state.tab === 'money' ? moneyView() :
+      state.tab === 'meal' ? mealView() :
       soonView(TABS.filter(function (t) { return t[0] === state.tab; })[0][1]));
     tabs.replaceChildren.apply(tabs, TABS.map(function (t) {
       return el('button', {type: 'button', 'aria-current': state.tab === t[0] ? 'page' : null, text: t[1],
@@ -1755,6 +2007,7 @@
           else if (t[0] === 'schedule') loadDay();
           else if (t[0] === 'settings') { render(); loadSettings(); }
           else if (t[0] === 'money') loadMoney();
+          else if (t[0] === 'meal') { state.mealPref = null; loadMeal(); }
           else render();
           window.scrollTo(0, 0);
         }});
@@ -1787,6 +2040,7 @@
 
   if (location.hash === '#schedule') { state.tab = 'schedule'; loadDay(); }
   else if (location.hash === '#money') { state.tab = 'money'; loadMoney(); }
+  else if (location.hash === '#meal') { state.tab = 'meal'; loadMeal(); }
   else load();
   if (pinOn() && state.tab !== 'schedule') store.day(store.today()).then(pinToday);
   flush();

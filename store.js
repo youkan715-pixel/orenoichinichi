@@ -109,7 +109,8 @@ function createStore(env) {
     entry: {fields: function (it) { return {entry: it.entry}; }, ok: function (it, r) { if (r.data) write('ledger', r.data); }},
     delEntry: {fields: function (it) { return {id: it.entryId}; }, ok: function (it, r) { if (r.data) write('ledger', r.data); }},
     setMemo: {fields: function (it) { return {memo: it.memo}; }},
-    drillAnswer: {fields: function (it) { return {id: it.itemId, ok: it.ok}; }}
+    drillAnswer: {fields: function (it) { return {id: it.itemId, ok: it.ok}; }},
+    mealOp: {fields: function (it) { return {op: it.op}; }, ok: function (it, r) { if (r.data) write('meal', r.data); }}
   };
 
   // 送信待ちを古い順に送る。送れた件数を返す。
@@ -295,6 +296,49 @@ function createStore(env) {
     return {ok: true, data: overlayLedger(r.data)};
   }
 
+  // ---------- ごはん ----------
+
+  function mealOps() { return outbox().filter(function (x) { return x.kind === 'mealOp'; }); }
+
+  // まだ送っていない変更を、保存済みの中身に重ねる。
+  function overlayMeal(d) {
+    if (!d) return null;
+    var out = JSON.parse(JSON.stringify(d)), ops = mealOps();
+    ops.forEach(function (x) { createStore.mealApply(out, x.op); });
+    out.pending = ops.length;
+    return out;
+  }
+
+  async function meal() {
+    await flush();
+    var r = await fetchSaved('meal', {}, 'meal', 'data');
+    if (r.data) r.data = overlayMeal(r.data);
+    return r;
+  }
+
+  // チェック・値段・作った回数・評価・好み。同じ相手への変更は、新しいもの1つにまとめる。
+  function mealOp(op) {
+    var tag = op.type + ':' + (op.id || '');
+    replaceQueued(function (x) { return x.kind === 'mealOp' && x.op.type + ':' + (x.op.id || '') === tag; }, {kind: 'mealOp', id: env.uuid(), op: op});
+  }
+
+  // 献立づくり・別のにする（つながっている時だけ）。先に送信待ちを送ってから頼む。
+  async function mealAsk(action, fields) {
+    if (!config()) return {data: null, error: 'config'};
+    while (flushing) await new Promise(function (ok) { setTimeout(ok, 100); }); // 送っている最中なら、送り終わるのを待つ
+    await flush();
+    var r;
+    try { r = await call(action, Object.assign({week: mealWeek()}, fields)); }
+    catch (e) {
+      // 答えが JSON でない（時間切れでエラーのページが返った）・HTTP のエラーは「作れなかった」。それ以外は電波。
+      return {data: null, error: e instanceof SyntaxError || /^HTTP/.test(String(e && e.message)) ? 'fail' : 'offline'};
+    }
+    if (!r || !r.ok) return {data: null, error: (r && r.error) || 'offline'};
+    write('meal', r.data);
+    return {data: overlayMeal(r.data)};
+  }
+  function mealWeek() { var t = today(); return new Date(Date.parse(t + 'T00:00:00Z') - new Date(t + 'T00:00:00Z').getUTCDay() * 86400e3).toISOString().slice(0, 10); }
+
   // ---------- 予定 ----------
 
   function events() { return fetchSaved('events', {}, 'events', 'events'); }
@@ -405,6 +449,12 @@ function createStore(env) {
   }
 
   return {
+    meal: meal,
+    savedMeal: function () { return overlayMeal(read('meal')); },
+    mealOp: mealOp,
+    mealPlan: function () { return mealAsk('mealPlan', {}); },
+    mealSwap: function (cook, index) { return mealAsk('mealSwap', {cook: cook, index: index}); },
+    mealWeek: mealWeek,
     memo: memo,
     savedMemo: memoList,
     setMemo: setMemo,
@@ -490,6 +540,37 @@ createStore.pace = function (minutes, from, until, left) {
   }
   if (until && !finish) byUntil = Math.min(byUntil, sum);
   return {finish: finish, short: until ? Math.max(0, left - byUntil) : (finish ? 0 : left)};
+};
+
+// ごはんの変更1件を、手元の中身に当てる（サーバーの mealApply と同じ動き。送る前に画面へ出すため）。
+createStore.mealApply = function (d, op) {
+  if (!d || !op) return false;
+  var before = JSON.stringify(d), find = function (list, id) { return (list || []).filter(function (x) { return x.id === id; })[0]; };
+  var num = function (v) { var s = String(v === undefined || v === null ? '' : v).replace(/[,，円¥]/g, '').trim(); return /^\d+(\.\d+)?$/.test(s) ? Math.round(Number(s)) : null; };
+  if (op.type === 'check') { var c = find(d.shop, op.id); if (c) c.done = op.done === true; }
+  if (op.type === 'price') {
+    var p = num(op.price), it = find(d.shop, op.id);
+    if (p === null || p > 100000 || !it) return false;
+    it.price = p;
+    var known = (d.prices || []).filter(function (x) { return x.name === it.name; })[0];
+    if (known) known.price = p; else (d.prices = d.prices || []).push({name: it.name, price: p, updated: ''});
+  }
+  if (op.type === 'made') { var m = find(d.recipes, op.id), n = num(op.made); if (m && n !== null) m.made = n; }
+  if (op.type === 'rate') { var r = find(d.recipes, op.id); if (r) ['tasty', 'easy', 'again'].forEach(function (k) { if (k in op) r[k] = op[k] === true; }); }
+  if (op.type === 'settings' && d.settings) {
+    var v = op.values || {}, s = d.settings;
+    if ('goal' in v) s.goal = v.goal;
+    if ('avoid' in v) s.avoid = String(v.avoid);
+    if ('budget' in v && num(v.budget)) s.budget = num(v.budget);
+    if ('watt' in v && num(v.watt)) s.watt = num(v.watt);
+    if ('cookDays' in v) {
+      var W = ['日', '月', '火', '水', '木', '金', '土'];
+      var days = String(v.cookDays).split(/[,、\s]+/).filter(function (x) { return W.indexOf(x) >= 0; }).sort(function (a, b) { return W.indexOf(a) - W.indexOf(b); });
+      if (days.length) s.cookDays = days;
+    }
+  }
+  d.total = (d.shop || []).reduce(function (t, x) { return t + (Number(x.price) || 0); }, 0);
+  return JSON.stringify(d) !== before;
 };
 
 if (typeof module !== 'undefined') module.exports = createStore;
