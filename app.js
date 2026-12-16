@@ -1326,6 +1326,25 @@
     return {what: accountName(e.credit) + ' → ' + accountName(e.debit), how: dt === 'card' ? 'カードの支払い' : '振替', sign: 0};
   }
 
+  // 記録1件の行。タップで直す画面。
+  function entryRow(e) {
+    var l = entryLine(e);
+    return el('button', {type: 'button', class: 'mrow', 'aria-label': dayLabel(e.date) + ' ' + l.what + ' ' + yen(e.amount) + ' を直す', onclick: function () { openEntryForm(e); }},
+      el('span', {class: 'mwhat'}, l.what, el('span', {class: 'lock', text: [l.how, e.memo, e.auto ? '自動' : ''].filter(Boolean).join('・')})),
+      el('span', {class: 'mamt' + (l.sign < 0 ? ' minus' : l.sign > 0 ? ' plus' : ''), text: (l.sign < 0 ? '−' : l.sign > 0 ? '+' : '') + e.amount.toLocaleString('ja-JP')}));
+  }
+
+  // グラフの項目をタップした時：その期間の、その項目だけの記録（新しい順）。
+  function openSpendItems(data, from, to, by, x, label) {
+    var list = createStore.spendItems(data.entries, data.config.accounts, from, to, by, x.id), last = '';
+    var body = [el('p', {class: 'lock', text: label + '・' + list.length + '件'}), el('p', {class: 'mtotal'}, el('span', {text: yen(x.amount)}))];
+    list.slice().sort(function (a, b) { return a.date < b.date ? 1 : a.date > b.date ? -1 : 0; }).forEach(function (e) {
+      if (e.date !== last) { body.push(el('p', {class: 'daylbl', text: dayLabel(e.date)})); last = e.date; }
+      body.push(entryRow(e));
+    });
+    openDialog(x.name + 'の記録', body, [], '閉じる');
+  }
+
   function recentCard(data) {
     var c = card('最近の記録'), list = data.entries.filter(function (e) { return e.date <= store.today(); }).slice(0, state.moneyMore ? 60 : 12);
     var soon = data.entries.filter(function (e) { return e.date > store.today(); });
@@ -1333,10 +1352,7 @@
     var last = '';
     soon.concat(list).forEach(function (e) {
       if (e.date !== last) { c.appendChild(el('p', {class: 'daylbl', text: dayLabel(e.date) + (e.date > store.today() ? '（これから）' : '')})); last = e.date; }
-      var l = entryLine(e);
-      c.appendChild(el('button', {type: 'button', class: 'mrow', 'aria-label': dayLabel(e.date) + ' ' + l.what + ' ' + yen(e.amount) + ' を直す', onclick: function () { openEntryForm(e); }},
-        el('span', {class: 'mwhat'}, l.what, el('span', {class: 'lock', text: [l.how, e.memo, e.auto ? '自動' : ''].filter(Boolean).join('・')})),
-        el('span', {class: 'mamt' + (l.sign < 0 ? ' minus' : l.sign > 0 ? ' plus' : ''), text: (l.sign < 0 ? '−' : l.sign > 0 ? '+' : '') + e.amount.toLocaleString('ja-JP')})));
+      c.appendChild(entryRow(e));
     });
     if (!state.moneyMore && data.entries.length > 12) c.appendChild(el('button', {type: 'button', class: 'btn2 wide', text: 'もっと見る', onclick: function () { state.moneyMore = true; render(); }}));
     return c;
@@ -1416,10 +1432,11 @@
       el('span', {class: 'lock', text: (week ? '前の週' : '前の月') + 'より ' + (diff === 0 ? '同じ' : (diff > 0 ? '+' : '−') + Math.abs(diff).toLocaleString('ja-JP') + '円')})));
     if (!week) c.appendChild(el('p', {class: 'status', text: '収入 ' + yen(s.income) + '　収支 ' + (s.income - s.total >= 0 ? '+' : '') + yen(s.income - s.total)}));
     if (!s.cats.length) c.appendChild(el('p', {class: 'none', text: 'この期間の支出はありません'}));
+    if (s.cats.length) c.appendChild(el('p', {class: 'lock', text: '項目をタップすると、その記録だけを見られます'}));
     if (byPay) {
       var pmax = s.methods.reduce(function (m, x) { return Math.max(m, x.amount); }, 1);
       s.methods.forEach(function (x) {
-        c.appendChild(el('div', {class: 'brow'},
+        c.appendChild(el('button', {type: 'button', class: 'brow tap', 'aria-label': x.name + ' ' + yen(x.amount) + ' の記録を見る', onclick: function () { openSpendItems(data, from, to, 'pay', x, label); }},
           el('div', {class: 'bhead'}, el('span', {text: x.name + (x.type === 'card' ? '（カード）' : '')}), el('span', {text: yen(x.amount) + ' ' + Math.round(x.amount / s.total * 100) + '%'})),
           el('div', {class: 'bar'}, el('span', {class: 'fill', style: 'width:' + Math.max(2, Math.round(x.amount / pmax * 100)) + '%'}))));
       });
@@ -1431,7 +1448,7 @@
       var over = !week && x.budget > 0 && x.amount > x.budget;
       var bar = el('div', {class: 'bar'}, el('span', {class: 'fill' + (over ? ' over' : ''), style: 'width:' + Math.max(2, Math.round(x.amount / max * 100)) + '%'}));
       if (!week && x.budget > 0) bar.appendChild(el('span', {class: 'mark', style: 'left:' + Math.round(x.budget / max * 100) + '%', title: '予算'}));
-      c.appendChild(el('div', {class: 'brow'},
+      c.appendChild(el('button', {type: 'button', class: 'brow tap', 'aria-label': x.name + ' ' + yen(x.amount) + ' の記録を見る', onclick: function () { openSpendItems(data, from, to, 'cat', x, label); }},
         el('div', {class: 'bhead'}, el('span', {text: x.name}), el('span', {text: yen(x.amount) + ' ' + Math.round(x.amount / s.total * 100) + '%'})),
         bar,
         !week && x.budget > 0 ? el('p', {class: over ? 'warnline' : 'lock', text: '予算 ' + yen(x.budget) + (over ? '・' + yen(x.amount - x.budget) + ' 超えています' : '・残り ' + yen(x.budget - x.amount))}) : null));
@@ -1458,12 +1475,22 @@
     });
     if (v.cards.length) c.appendChild(el('div', {class: 'arow sum'}, el('span', {text: 'カードを全部払ったあと'}), el('strong', {class: v.net < 0 ? 'neg' : '', text: yen(v.net)})));
     if (v.bills.length) {
-      c.appendChild(el('p', {class: 'daylbl', text: 'これからの引き落とし'}));
+      c.appendChild(el('p', {class: 'daylbl', text: 'これから口座から出るお金'}));
+      // 口座ごとに、足りるか・いつまでにいくら要るか
+      if (v.outlook) {
+        v.outlook.accounts.forEach(function (o) {
+          c.appendChild(el('p', {class: o.need ? 'warnline' : 'status', text: o.need
+            ? o.name + '：' + dayLabelY(o.shortDate) + 'に足りなくなります。' + dayLabelY(v.outlook.until) + 'までの分は、あと ' + yen(o.need) + ' 入れておけば足ります'
+            : o.name + '：' + dayLabelY(v.outlook.until) + 'までの分は足ります（残り ' + yen(o.end) + '）'}));
+        });
+        c.appendChild(el('p', {class: 'lock', text: 'これからの固定費・サブスクも入れた見通しです。これから入る給料と、これから使う分は入っていません。'}));
+      }
       v.bills.forEach(function (b) {
         c.appendChild(el('div', {class: 'bill' + (b.short ? ' short' : '')},
-          el('div', {class: 'bhead'}, el('span', {text: dayLabel(b.due) + ' ' + b.name}), el('strong', {text: yen(b.amount)})),
+          el('div', {class: 'bhead'}, el('span', {text: dayLabelY(b.due) + ' ' + b.name}), el('strong', {text: yen(b.amount)})),
+          b.planned ? el('p', {class: 'lock', text: b.planned === b.amount ? '予定（まだ記録していません）' : 'うち、これからの固定費・サブスク ' + yen(b.planned)}) : null,
           b.before === null ? el('p', {class: 'lock', text: '引き落とし口座が決まっていません（設定で選べます）'})
-            : el('p', {class: 'lock', text: b.fromName + '：引き落とし前 ' + yen(b.before) + ' → 後 ' + yen(b.after)}),
+            : el('p', {class: 'lock', text: b.fromName + '：' + (b.card ? '引き落とし前 ' : '払う前 ') + yen(b.before) + ' → 後 ' + yen(b.after)}),
           b.short ? el('p', {class: 'warnline', text: yen(b.short) + ' 足りません。それまでに入れておいてください'}) : null));
       });
     }

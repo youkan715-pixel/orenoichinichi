@@ -525,6 +525,18 @@ createStore.spend = function (entries, accounts, from, to) {
   return {total: cats.reduce(function (s, c) { return s + c.amount; }, 0), income: income, cats: cats, methods: methods};
 };
 
+// spend の1項目ぶんの記録（合計がグラフの額と合うよう、返金も入れる）。by は 'cat'（費目）か 'pay'（払い方）。
+createStore.spendItems = function (entries, accounts, from, to, by, id) {
+  var type = {};
+  accounts.forEach(function (a) { type[a.id] = a.type; });
+  return entries.filter(function (e) {
+    if (e.date < from || e.date > to) return false;
+    var out = type[e.debit] === 'expense', back = type[e.credit] === 'expense';
+    if (by === 'cat') return (out && e.debit === id) || (back && e.credit === id);
+    return (out && e.credit === id) || (back && e.debit === id);
+  });
+};
+
 // その日を含む週の月曜日。
 createStore.weekStart = function (date) {
   var t = Date.parse(date + 'T00:00:00Z'), wd = new Date(t).getUTCDay();
