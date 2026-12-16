@@ -48,6 +48,7 @@
     money: {data: store.savedLedger(), from: null, error: null, loading: false},   // 家計簿
     moneyDraft: null,   // 書きかけの記録
     moneyPeriod: null,  // グラフの期間
+    moneyBy: 'cat',     // グラフの分け方（費目 cat／払い方 pay）
     moneyMore: false,
     memo: store.savedMemo(), memoText: '',
     drill: store.savedDrill(), drillShown: null,
@@ -1398,6 +1399,12 @@
       seg.appendChild(el('button', {type: 'button', 'aria-pressed': p.mode === m[0] ? 'true' : 'false', text: m[1], onclick: function () { p.mode = m[0]; p.at = store.today(); render(); }}));
     });
     c.appendChild(seg);
+    var byPay = state.moneyBy === 'pay';
+    var seg2 = el('div', {class: 'seg', role: 'group', 'aria-label': '分け方'});
+    [['cat', '費目'], ['pay', '払い方']].forEach(function (m) {
+      seg2.appendChild(el('button', {type: 'button', 'aria-pressed': (byPay ? 'pay' : 'cat') === m[0] ? 'true' : 'false', text: m[1], onclick: function () { state.moneyBy = m[0]; render(); }}));
+    });
+    c.appendChild(seg2);
     var label = week ? dayLabel(from) + '〜' + dayLabel(to) : Number(from.slice(0, 4)) + '年' + Number(from.slice(5, 7)) + '月';
     var isNow = store.today() >= from && store.today() <= to;
     c.appendChild(el('div', {class: 'mnav'},
@@ -1409,6 +1416,16 @@
       el('span', {class: 'lock', text: (week ? '前の週' : '前の月') + 'より ' + (diff === 0 ? '同じ' : (diff > 0 ? '+' : '−') + Math.abs(diff).toLocaleString('ja-JP') + '円')})));
     if (!week) c.appendChild(el('p', {class: 'status', text: '収入 ' + yen(s.income) + '　収支 ' + (s.income - s.total >= 0 ? '+' : '') + yen(s.income - s.total)}));
     if (!s.cats.length) c.appendChild(el('p', {class: 'none', text: 'この期間の支出はありません'}));
+    if (byPay) {
+      var pmax = s.methods.reduce(function (m, x) { return Math.max(m, x.amount); }, 1);
+      s.methods.forEach(function (x) {
+        c.appendChild(el('div', {class: 'brow'},
+          el('div', {class: 'bhead'}, el('span', {text: x.name + (x.type === 'card' ? '（カード）' : '')}), el('span', {text: yen(x.amount) + ' ' + Math.round(x.amount / s.total * 100) + '%'})),
+          el('div', {class: 'bar'}, el('span', {class: 'fill', style: 'width:' + Math.max(2, Math.round(x.amount / pmax * 100)) + '%'}))));
+      });
+      if (s.methods.some(function (x) { return x.type === 'card'; })) c.appendChild(el('p', {class: 'lock', text: 'カードの分は、使った日で数えています（口座から落ちる日は下の「今の資産」）。'}));
+      return c;
+    }
     var max = s.cats.reduce(function (m, x) { return Math.max(m, x.amount, week ? 0 : x.budget); }, 1);
     s.cats.forEach(function (x) {
       var over = !week && x.budget > 0 && x.amount > x.budget;
@@ -1454,6 +1471,29 @@
     return c;
   }
 
+  // 今年でない日付には年を付ける。
+  function dayLabelY(date) { return (date.slice(0, 4) !== store.today().slice(0, 4) ? Number(date.slice(0, 4)) + '年' : '') + dayLabel(date); }
+
+  // サブスク・固定費：次に払う日と、その分が口座から落ちる日。
+  function subsCard(data) {
+    var v = data.subs, c = card('サブスク・固定費');
+    if (!v || !v.items.length) {
+      c.appendChild(el('p', {class: 'none', text: 'まだありません。設定の「固定費・サブスク」で足すと、払う日に自動で記録し、ここで落ちる日が見られます。'}));
+      return c;
+    }
+    c.appendChild(el('p', {class: 'mtotal'}, el('span', {text: '月あたり ' + yen(v.monthly)}), el('span', {class: 'lock', text: '年額は12で割っています'})));
+    v.items.slice().sort(function (a, b) { return (a.next || '9999') < (b.next || '9999') ? -1 : 1; }).forEach(function (x) {
+      var price = (x.cycle === 'year' ? '年額 ' : '月額 ') + (x.cur === 'USD' ? usdText(x.usd) + '（約' + yen(x.yen) + '）' : yen(x.yen));
+      c.appendChild(el('div', {class: 'bill'},
+        el('div', {class: 'bhead'}, el('span', {text: x.memo}), el('strong', {text: price})),
+        x.prepaidUntil ? el('p', {class: 'status', text: dayLabelY(x.prepaidUntil) + 'まで前払い済み（その間は払いません）'}) : null,
+        x.next ? el('p', {class: 'lock', text: '次に払う日 ' + dayLabelY(x.next) + '（' + accountName(x.credit) + '）'
+          + (x.card ? '　口座から落ちる日 ' + dayLabelY(x.drop) : '')}) : el('p', {class: 'lock', text: '終わりました'})));
+    });
+    if (v.items.some(function (x) { return x.cur === 'USD'; })) c.appendChild(el('p', {class: 'lock', text: '1ドル＝' + v.usdRate + '円で計算（毎朝更新）'}));
+    return c;
+  }
+
   function moneyView() {
     var frag = el('div', {class: 'money'}), m = state.money;
     frag.appendChild(el('div', {class: 'head'}, el('h1', {text: '家計簿'})));
@@ -1466,6 +1506,7 @@
     frag.appendChild(entryCard());
     frag.appendChild(chartCard(m.data));
     frag.appendChild(recentCard(m.data));
+    frag.appendChild(subsCard(m.data));
     frag.appendChild(assetCard(m.data));
     return frag;
   }
@@ -1591,36 +1632,104 @@
     openDialog((isNew ? labels[type] + 'を足す' : labels[type] + 'を直す'), body, actions);
   }
 
+  // ドルの欄（$100、100.5 など）→ セント。だめなら null。
+  function readUsd(text) {
+    var t = String(text || '').replace(/[０-９．]/g, function (c) { return String.fromCharCode(c.charCodeAt(0) - 0xFEE0); }).replace(/[$＄,，\s]/g, '');
+    if (!/^\d{1,7}(\.\d{1,2})?$/.test(t)) return null;
+    var n = Math.round(Number(t) * 100);
+    return n >= 1 ? n : null;
+  }
+  function usdText(cents) { return '$' + (cents / 100).toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2}); }
+  function oneYearLater(date) {   // 1年後の前の日（年額の期限の目安）
+    var t = new Date(Date.UTC(Number(date.slice(0, 4)) + 1, Number(date.slice(5, 7)) - 1, Number(date.slice(8, 10)) - 1));
+    return t.toISOString().slice(0, 10);
+  }
+
+  // 固定費・サブスク：毎月／毎年、円／ドル、年額などの前払い。
   function openFixedForm(index) {
     var cfg = state.money.data.config, init = index == null
-      ? {id: newId(), memo: '', amount: 0, debit: (moneyAccounts('expense')[0] || {}).id, credit: (moneyAccounts('asset')[0] || {}).id, day: 27, from: store.today(), until: ''}
+      ? {id: newId(), memo: '', amount: 0, debit: (moneyAccounts('expense')[0] || {}).id, credit: (moneyAccounts('card')[0] || moneyAccounts('asset')[0] || {}).id,
+         day: Number(store.today().slice(8, 10)), from: store.today(), until: '', cycle: 'month', cur: 'JPY'}
       : cfg.fixed[index];
-    var memo = el('input', {type: 'text', id: 'fx-memo', maxlength: '50', placeholder: '例：家賃'}); memo.value = init.memo;
-    var amount = yenInput('fx-amt', init.amount, '金額');
+    var cycle = init.cycle || 'month', cur = init.cur || 'JPY';
+    var memo = el('input', {type: 'text', id: 'fx-memo', maxlength: '50', placeholder: '例：Claude、家賃'}); memo.value = init.memo;
+    function segOf(label, opts, get, set) {
+      var g = el('div', {class: 'seg', role: 'group', 'aria-label': label});
+      opts.forEach(function (o) {
+        g.appendChild(el('button', {type: 'button', 'aria-pressed': get() === o[0] ? 'true' : 'false', text: o[1], onclick: function () {
+          set(o[0]); [].forEach.call(g.children, function (b, i) { b.setAttribute('aria-pressed', opts[i][0] === get() ? 'true' : 'false'); }); sync();
+        }}));
+      });
+      return g;
+    }
+    var cycleSeg = segOf('周期', [['month', '毎月'], ['year', '毎年']], function () { return cycle; }, function (v) { cycle = v; });
+    var curSeg = segOf('通貨', [['JPY', '円'], ['USD', 'ドル']], function () { return cur; }, function (v) { cur = v; });
+    var amount = el('input', {type: 'text', inputmode: 'decimal', id: 'fx-amt', autocomplete: 'off', placeholder: '0'});
+    amount.value = cur === 'USD' ? (init.usd ? String(init.usd / 100) : '') : (init.amount ? String(init.amount) : '');
+    var amtLabel = el('label', {for: 'fx-amt'});
     var debit = selectOf('fx-debit', '費目', moneyAccounts('expense'), init.debit);
-    var credit = selectOf('fx-credit', '払い方', moneyAccounts('asset').concat(moneyAccounts('card')), init.credit);
-    var day = numSelect('fx-day', '毎月の日', 1, 31, init.day, function (n) { return n === 31 ? '月末' : n + '日'; });
+    var credit = selectOf('fx-credit', '払い方', moneyAccounts('card').concat(moneyAccounts('asset')), init.credit);
+    var month = numSelect('fx-month', '月', 1, 12, init.month || Number(store.today().slice(5, 7)), function (n) { return n + '月'; });
+    var monthRow = el('div', null, el('label', {for: 'fx-month', text: '毎年の月'}), month);
+    var day = numSelect('fx-day', '日', 1, 31, init.day, function (n) { return n === 31 ? '月末' : n + '日'; });
+    var dayLabelEl = el('label', {for: 'fx-day'});
     var until = el('input', {type: 'date', id: 'fx-until'}); until.value = init.until || '';
+    // 前払い（年額プランなど）
+    var pre = init.pre || null;
+    var preOn = el('input', {type: 'checkbox', id: 'fx-pre'}); preOn.checked = !!pre;
+    var preDate = el('input', {type: 'date', id: 'fx-pre-date'}); preDate.value = pre ? pre.date : store.today();
+    var preAmt = el('input', {type: 'text', inputmode: 'decimal', id: 'fx-pre-amt', autocomplete: 'off', placeholder: '0'});
+    preAmt.value = pre ? (cur === 'USD' ? (pre.usd ? String(pre.usd / 100) : '') : String(pre.amount || '')) : '';
+    var preUntil = el('input', {type: 'date', id: 'fx-pre-until'}); preUntil.value = pre ? pre.until : oneYearLater(preDate.value);
+    preDate.addEventListener('change', function () { if (preDate.value) preUntil.value = oneYearLater(preDate.value); });
+    var preRec = el('input', {type: 'checkbox', id: 'fx-pre-rec'}); preRec.checked = pre ? !!pre.record : true;
+    var preAmtLabel = el('label', {for: 'fx-pre-amt'});
+    var preBox = el('div', null,
+      el('label', {for: 'fx-pre-date', text: '前払いした日'}), preDate,
+      preAmtLabel, preAmt,
+      el('label', {for: 'fx-pre-until', text: 'いつまでの分か（この日までは毎回の支払いを記録しません）'}), preUntil,
+      el('label', {class: 'check', for: 'fx-pre-rec'}, preRec, '前払いの支払いを、その日の記録として1回足す（もう記録してあれば外す）'));
+    function sync() {
+      monthRow.hidden = cycle !== 'year';
+      dayLabelEl.textContent = cycle === 'year' ? '毎年の日' : '毎月の日';
+      amtLabel.textContent = (cycle === 'year' ? '年額' : '月額') + (cur === 'USD' ? '（ドル。例：100 や 20.5）' : '（円）');
+      preAmtLabel.textContent = '前払いした金額' + (cur === 'USD' ? '（ドル）' : '（円）');
+      preBox.hidden = !preOn.checked;
+    }
+    preOn.addEventListener('change', sync);
     var armed = false, actions = [{label: '決定', kind: 'btn', run: function () {
-      var n = readYen(amount.value);
       if (!memo.value.trim()) return '名前を入れてください';
-      if (n === null) return '金額を、1円以上の数字で入れてください';
-      var f = {id: init.id, memo: memo.value.trim(), amount: n, debit: debit.value, credit: credit.value, day: Number(day.value), from: init.from, until: until.value};
+      var f = {id: init.id, memo: memo.value.trim(), amount: 0, debit: debit.value, credit: credit.value, day: Number(day.value),
+               from: init.from, until: until.value, cycle: cycle, cur: cur};
+      if (cycle === 'year') f.month = Number(month.value);
+      if (cur === 'USD') { f.usd = readUsd(amount.value); if (f.usd === null) return '金額を、ドルの数字で入れてください（例：100）'; }
+      else { f.amount = readYen(amount.value); if (f.amount === null) return '金額を、1円以上の数字で入れてください'; }
+      if (preOn.checked) {
+        if (!preDate.value || !preUntil.value || preUntil.value < preDate.value) return '前払いした日と、いつまでの分かを入れてください';
+        f.pre = {date: preDate.value, until: preUntil.value, record: preRec.checked};
+        if (cur === 'USD') { f.pre.usd = readUsd(preAmt.value); if (f.pre.usd === null) return '前払いした金額を、ドルの数字で入れてください'; }
+        else { f.pre.amount = readYen(preAmt.value); if (f.pre.amount === null) return '前払いした金額を、円の数字で入れてください'; }
+      }
       changeLedger(function (c) { if (index == null) c.fixed.push(f); else c.fixed[index] = f; }, function () { loadMoney(); });
     }}];
     if (index != null) actions.push({label: '消す', kind: 'btn danger', run: function () {
       if (!armed) { armed = true; return 'もう一度「消す」を押すと、これからの自動の記録が止まります（これまでの記録は残ります）'; }
       changeLedger(function (c) { c.fixed.splice(index, 1); });
     }});
-    openDialog(index == null ? '固定費を足す' : '固定費を直す', [
+    openDialog(index == null ? '固定費・サブスクを足す' : '固定費・サブスクを直す', [
       el('label', {for: 'fx-memo', text: '名前'}), memo,
-      el('label', {for: 'fx-amt', text: '金額（円）'}), amount,
-      el('label', {for: 'fx-debit', text: '費目'}), debit,
+      el('span', {class: 'flabel', text: '払う間隔'}), cycleSeg,
+      el('span', {class: 'flabel', text: '通貨'}), curSeg,
+      amtLabel, amount,
       el('label', {for: 'fx-credit', text: '払い方'}), credit,
-      el('label', {for: 'fx-day', text: '毎月の日'}), day,
+      el('label', {for: 'fx-debit', text: '費目'}), debit,
+      monthRow, dayLabelEl, day,
       el('label', {for: 'fx-until', text: 'いつまで（空なら、ずっと）'}), until,
-      el('p', {class: 'lock', text: '毎月その日の朝に、自動で記録します。足した日より前の月の分は記録しません。'})
+      el('label', {class: 'check', for: 'fx-pre'}, preOn, '年額などで前払いしてある'),
+      preBox,
+      el('p', {class: 'lock', text: 'その日の朝に、自動で記録します。ドルは、その日のレート（毎朝更新）で円にします。カードの明細と違えば、記録をあとで直してください。足した日より前の分は記録しません（前払いの1回を除く）。'})
     ], actions);
+    sync();
   }
 
   function moneySettings() {
@@ -1640,9 +1749,11 @@
     }));
     frag.appendChild(group('expense', '家計簿：費目', '費目を足す', function (a) { return a.budget ? '月の予算 ' + yen(a.budget) : ''; }));
     frag.appendChild(group('income', '家計簿：収入の項目', '収入の項目を足す', function () { return ''; }));
-    frag.appendChild(listCard('家計簿：固定費（毎月自動で記録）', d.config.fixed, function (f) {
-      return '毎月' + (f.day === 31 ? '月末' : f.day + '日') + '・' + yen(f.amount) + '・' + accountName(f.debit) + '／' + accountName(f.credit) + (f.until ? '・' + dayLabel(f.until) + 'まで' : '');
-    }, openFixedForm, '固定費を足す', function (f) { return f.memo; }));
+    frag.appendChild(listCard('家計簿：固定費・サブスク（自動で記録）', d.config.fixed, function (f) {
+      var when = f.cycle === 'year' ? '毎年' + f.month + '月' + (f.day === 31 ? '末' : f.day + '日') : '毎月' + (f.day === 31 ? '月末' : f.day + '日');
+      return when + '・' + (f.cur === 'USD' ? usdText(f.usd) : yen(f.amount)) + '・' + accountName(f.debit) + '／' + accountName(f.credit)
+        + (f.pre ? '・前払い ' + dayLabelY(f.pre.until) + 'まで' : '') + (f.until ? '・' + dayLabel(f.until) + 'まで' : '');
+    }, openFixedForm, '固定費・サブスクを足す', function (f) { return f.memo; }));
     return frag;
   }
 

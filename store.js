@@ -506,19 +506,23 @@ function createStore(env) {
 }
 
 // 期間 [from, to] に使った額を費目ごとに（返金は引く）。収入の合計も。
+// methods は払い方（支出の貸方＝現金・口座・カード）ごとの額。返金は戻った払い方から引く。
 createStore.spend = function (entries, accounts, from, to) {
-  var type = {}, name = {}, budget = {}, amt = {}, income = 0;
+  var type = {}, name = {}, budget = {}, amt = {}, pay = {}, income = 0;
   accounts.forEach(function (a) { type[a.id] = a.type; name[a.id] = a.name; budget[a.id] = a.budget || 0; });
   entries.forEach(function (e) {
     if (e.date < from || e.date > to) return;
-    if (type[e.debit] === 'expense') amt[e.debit] = (amt[e.debit] || 0) + e.amount;
-    if (type[e.credit] === 'expense') amt[e.credit] = (amt[e.credit] || 0) - e.amount;
+    if (type[e.debit] === 'expense') { amt[e.debit] = (amt[e.debit] || 0) + e.amount; pay[e.credit] = (pay[e.credit] || 0) + e.amount; }
+    if (type[e.credit] === 'expense') { amt[e.credit] = (amt[e.credit] || 0) - e.amount; pay[e.debit] = (pay[e.debit] || 0) - e.amount; }
     if (type[e.credit] === 'income') income += e.amount;
   });
   var cats = Object.keys(amt).filter(function (id) { return amt[id] > 0; })
     .map(function (id) { return {id: id, name: name[id], amount: amt[id], budget: budget[id]}; })
     .sort(function (a, b) { return b.amount - a.amount; });
-  return {total: cats.reduce(function (s, c) { return s + c.amount; }, 0), income: income, cats: cats};
+  var methods = Object.keys(pay).filter(function (id) { return pay[id] > 0; })
+    .map(function (id) { return {id: id, name: name[id] || id, type: type[id] || '', amount: pay[id]}; })
+    .sort(function (a, b) { return b.amount - a.amount; });
+  return {total: cats.reduce(function (s, c) { return s + c.amount; }, 0), income: income, cats: cats, methods: methods};
 };
 
 // その日を含む週の月曜日。
