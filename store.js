@@ -110,7 +110,10 @@ function createStore(env) {
     delEntry: {fields: function (it) { return {id: it.entryId}; }, ok: function (it, r) { if (r.data) write('ledger', r.data); }},
     setMemo: {fields: function (it) { return {memo: it.memo}; }},
     drillAnswer: {fields: function (it) { return {id: it.itemId, ok: it.ok}; }},
-    mealOp: {fields: function (it) { return {op: it.op}; }, ok: function (it, r) { if (r.data) write('meal', r.data); }}
+    mealOp: {fields: function (it) { return {op: it.op}; }, ok: function (it, r) { if (r.data) write('meal', r.data); }},
+    whyAdd: {fields: function (it) { return {id: it.whyId, q: it.q, guess: it.guess}; }, ok: function (it, r) { if (r.data) write('why', r.data); }},
+    whyDel: {fields: function (it) { return {id: it.whyId}; }, ok: function (it, r) { if (r.data) write('why', r.data); }},
+    whyRetry: {fields: function (it) { return {id: it.whyId}; }, ok: function (it, r) { if (r.data) write('why', r.data); }}
   };
 
   // 送信待ちを古い順に送る。送れた件数を返す。
@@ -448,7 +451,66 @@ function createStore(env) {
     enqueue({kind: 'setPresets', id: env.uuid(), presets: list});
   }
 
+  // ---------- なぜ ----------
+
+  // まだ送っていない追加・消す・もう一度を、保存済みの中身に重ねる。
+  function overlayWhy(d) {
+    var ops = outbox().filter(function (x) { return x.kind === 'whyAdd' || x.kind === 'whyDel' || x.kind === 'whyRetry'; });
+    if (!d && !ops.length) return null;
+    var out = JSON.parse(JSON.stringify(d || {wait: [], cards: [], kinds: []}));
+    ops.forEach(function (x) {
+      var id = x.whyId, known = out.wait.concat(out.cards).some(function (w) { return w.id === id; });
+      if (x.kind === 'whyAdd' && !known) out.wait.push({id: id, q: x.q, guess: x.guess, at: x.at, state: 'wait'});
+      if (x.kind === 'whyRetry') out.wait.forEach(function (w) { if (w.id === id) w.state = 'wait'; });
+      if (x.kind === 'whyDel') {
+        out.wait = out.wait.filter(function (w) { return w.id !== id; });
+        out.cards = out.cards.filter(function (w) { return w.id !== id; });
+      }
+    });
+    var count = {}, order = [];
+    out.cards.forEach(function (c) {
+      var n = c.card && c.card.kind && c.card.kind.name;
+      if (!n) return;
+      if (!count[n]) { count[n] = 0; order.push(n); }
+      count[n]++;
+    });
+    out.kinds = order.map(function (n, i) { return {name: n, n: count[n], i: i}; })
+      .sort(function (a, b) { return b.n - a.n || a.i - b.i; }).map(function (k) { return {name: k.name, n: k.n}; });
+    out.pending = ops.length;
+    return out;
+  }
+
+  async function why() {
+    await flush();
+    var r = await fetchSaved('why', {}, 'why', 'data');
+    r.data = overlayWhy(r.data);
+    if (r.data && r.error === 'offline') { delete r.error; r.from = 'cache'; }
+    return r;
+  }
+
+  function whyAdd(q, guess) {
+    var id = env.uuid();
+    enqueue({kind: 'whyAdd', id: env.uuid(), whyId: id, q: String(q).trim(), guess: String(guess).trim(), at: env.now()});
+    return id;
+  }
+
+  // まだ送っていない「書きとめる」「もう一度」は送るのをやめる。そのうえで、消す依頼は必ず送る
+  // （ちょうど送っている最中だと、サーバーには届いているため。サーバーに無ければ 'none' で捨てられる）。
+  function whyDel(id) {
+    write('outbox', outbox().filter(function (x) { return x.whyId !== id; }));
+    enqueue({kind: 'whyDel', id: env.uuid(), whyId: id});
+  }
+
+  function whyRetry(id) {
+    replaceQueued(function (x) { return x.kind === 'whyRetry' && x.whyId === id; }, {kind: 'whyRetry', id: env.uuid(), whyId: id});
+  }
+
   return {
+    why: why,
+    savedWhy: function () { return overlayWhy(read('why')); },
+    whyAdd: whyAdd,
+    whyDel: whyDel,
+    whyRetry: whyRetry,
     meal: meal,
     savedMeal: function () { return overlayMeal(read('meal')); },
     mealOp: mealOp,
