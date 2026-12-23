@@ -271,6 +271,30 @@
     return c;
   }
 
+  // 仕事の次の一手（毎朝、案件の進捗表から作る）。この欄ができる前の朝刊には無い。
+  function workCard(p) {
+    var w = p.work;
+    if (!w) return null;
+    if (w.error) return card('仕事の次の一手', el('p', {class: 'wait', text: '今日は進捗表を読めませんでした'}));
+    function rows(list, text) {
+      var ul = el('ul', {class: 'whysteps'});
+      list.forEach(function (x) { ul.appendChild(el('li', null, el('b', {text: x.title}), el('div', {text: text(x)}), el('div', {class: 'scene', text: x.project + (x.why ? '｜' + x.why : '') + (x.last ? '｜最後の更新 ' + x.last : '')}))); });
+      return ul;
+    }
+    var c = card('仕事の次の一手');
+    c.appendChild(w.first.length ? rows(w.first, function (x) { return x.todo; }) : el('p', {text: '急ぎのものはありません'}));
+    [['あなたの返事待ち', w.waiting, 'what'], ['先方の確認待ち', w.client, 'what'], ['3日以上止まっているもの', w.stuck, 'next']].forEach(function (g) {
+      if (!g[1].length) return;
+      c.appendChild(el('details', {class: 'work'}, el('summary', {text: g[0] + '　' + g[1].length + '件'}), rows(g[1], function (x) { return x[g[2]]; })));
+    });
+    if (w.notes.length) {
+      var notes = el('ul', {class: 'whysteps'});
+      w.notes.forEach(function (t) { notes.appendChild(el('li', {text: t})); });
+      c.appendChild(el('details', {class: 'work'}, el('summary', {text: '気づいたこと　' + w.notes.length + '件'}), notes));
+    }
+    return c;
+  }
+
   function paperView() {
     var today = store.today(), oldest = shiftDate(today, -KEEP_DAYS);
     function go(days) { return function () { state.date = shiftDate(state.date, days); load(); }; }
@@ -292,6 +316,8 @@
     if (whyCard) frag.appendChild(whyCard);
     frag.appendChild(weatherCard(p));
     frag.appendChild(eventsCard(p));
+    var work = workCard(p);
+    if (work) frag.appendChild(work);
     frag.appendChild(newsCard(p));
     frag.appendChild(phrasesCard(p));
     frag.appendChild(challengeCard(p));
