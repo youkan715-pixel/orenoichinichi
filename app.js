@@ -10,7 +10,7 @@
     uuid: function () { return crypto.randomUUID(); }
   });
 
-  var TABS = [['paper', '朝刊'], ['plan', '予定'], ['schedule', 'スケジュール'], ['money', '家計簿'], ['meal', 'ごはん'], ['why', 'なぜ'], ['settings', '設定']];
+  var TABS = [['paper', '朝刊'], ['plan', '予定'], ['schedule', 'スケジュール'], ['money', '家計簿'], ['meal', 'ごはん'], ['settings', '設定']];
   var WEEK = ['日', '月', '火', '水', '木', '金', '土'];
   var KEEP_DAYS = 7;
   var MESSAGES = {
@@ -54,9 +54,7 @@
     drill: store.savedDrill(), drillShown: null,
     receiptBusy: false,
     meal: {data: store.savedMeal(), from: null, error: null, loading: false},   // ごはん
-    mealSub: 'week', mealBusy: '', mealNote: '', mealOpen: {}, mealPref: null,
-    why: {data: store.savedWhy(), from: null, error: null, loading: false},   // なぜ
-    whyQ: '', whyGuess: '', whyField: '', whyKind: '', whyFind: '', whyArm: null
+    mealSub: 'week', mealBusy: '', mealNote: '', mealOpen: {}, mealPref: null
   };
   var loadToken = 0;
 
@@ -130,7 +128,7 @@
     });
     if (date === store.today()) loadEvents(); // 朝刊の「今日の予定」を今の中身にする
     if (date === store.today()) store.meal().then(function (r) { if (r.from === 'net' && state.tab === 'paper' && state.date === store.today()) render(); });
-    if (date === store.today()) store.why().then(function (r) { if (r.from === 'net' && state.tab === 'paper' && state.date === store.today()) render(); });
+    if (date === store.today()) store.whyToday().then(function (r) { if (r.from === 'net' && state.tab === 'paper' && state.date === store.today()) render(); });
   }
 
   function loadEvents() {
@@ -1900,186 +1898,20 @@
     return frag;
   }
 
-  // ---------- なぜ ----------
-  // 日常の「なぜ」と仮説を書きとめる。夜のあいだにサーバーが調べ、朝にカードで読む。
+  // ---------- なぜ（別のアプリ「俺のなぜ」） ----------
 
-  var WHY_MAX_Q = 200, WHY_MAX_GUESS = 300, WHY_MAX_WAIT = 20, WHY_NO_GUESS = '分からない';
-  var WHY_ERRORS = {config: '設定で URL と合言葉を入れてください', auth: '合言葉が違います', offline: '電波がないため読めません'};
-  var WHY_MARK = {'当たり': '◎ 当たり', 'おしい': '○ おしい', '外れ': '× 外れ'};
+  var NAZE_URL = '../orenonaze/';
 
-  function loadWhy() {
-    state.why = {data: store.savedWhy(), from: null, error: null, loading: true};
-    render();
-    return store.why().then(function (r) {
-      state.why = {data: r.data || state.why.data, from: r.from || null, error: r.data ? null : r.error, loading: false};
-      var typing = document.activeElement && /^(TEXTAREA|INPUT)$/.test(document.activeElement.tagName);
-      if (state.tab === 'why' && !dlg && !typing) render();
-    });
-  }
-
-  // 変更1件。手元にすぐ出して、あとで送る。
-  function whyChange(run) {
-    run();
-    state.why.data = store.savedWhy();
-    render();
-    store.flush().then(function () {
-      state.why.data = store.savedWhy();
-      var typing = document.activeElement && /^(TEXTAREA|INPUT)$/.test(document.activeElement.tagName);   // 続けて書いている時は描き直さない（変換が切れる）
-      if (state.tab === 'why' && !dlg && !typing) render();
-    });
-  }
-
-  function whyInputCard(d) {
-    var c = card('なぜ？'), full = !!d && d.wait.length >= WHY_MAX_WAIT;
-    var q = el('textarea', {'aria-label': 'なぜ', maxlength: WHY_MAX_Q, placeholder: '例：電車は雨の日になぜ遅れる？'});
-    var g = el('textarea', {'aria-label': '仮説', maxlength: WHY_MAX_GUESS, placeholder: 'たぶん〜だから（まちがっていてよい）'});
-    q.value = state.whyQ; g.value = state.whyGuess;
-    var add = el('button', {type: 'button', class: 'btn wide', text: '書きとめる', onclick: function () {
-      var qq = state.whyQ.trim(), gg = state.whyGuess.trim();
-      if (!qq || !gg || full) return;
-      state.whyQ = ''; state.whyGuess = '';
-      whyChange(function () { store.whyAdd(qq, gg); });
-    }});
-    function check() { add.disabled = full || !state.whyQ.trim() || !state.whyGuess.trim(); }
-    q.addEventListener('input', function () { state.whyQ = q.value; check(); });
-    g.addEventListener('input', function () { state.whyGuess = g.value; check(); });
-    check();
-    c.appendChild(q);
-    c.appendChild(el('p', {class: 'lock', text: '答えを読む前に、自分の仮説を書く'}));
-    c.appendChild(g);
-    c.appendChild(el('button', {type: 'button', class: 'btn2 wide', text: '仮説は「分からない」にする', onclick: function () { state.whyGuess = WHY_NO_GUESS; g.value = WHY_NO_GUESS; check(); }}));
-    c.appendChild(add);
-    c.appendChild(el('p', {class: 'status', text: full ? '調べ待ちがいっぱいです（' + WHY_MAX_WAIT + '件）。答えが出てから書いてください。'
-      : '夜のあいだに調べて、朝に答えが出ます（1晩に5件まで）。書いた文は Claude とウェブ検索に送られます。人の名前など、送りたくないことは書かないでください。'}));
-    return c;
-  }
-
-  function whyWaitCard(d) {
-    var c = card('調べ待ち ' + d.wait.length + '件');
-    d.wait.forEach(function (w) {
-      var row = el('div', {class: 'whyrow'}, el('strong', {text: w.q}), el('span', {class: 'lock', text: '仮説：' + w.guess}));
-      if (w.state === 'fail') row.appendChild(el('span', {class: 'lock warn', text: '調べられませんでした'}));
-      var acts = el('div', {class: 'whyacts'});
-      if (w.state === 'fail') acts.appendChild(el('button', {type: 'button', class: 'btn2', text: 'もう一度', 'aria-label': w.q + ' をもう一度調べる',
-        onclick: function () { whyChange(function () { store.whyRetry(w.id); }); }}));
-      var armed = state.whyArm === w.id;
-      acts.appendChild(el('button', {type: 'button', class: 'btn2', text: armed ? 'もう一度押すと消えます' : '消す', 'aria-label': w.q + ' を消す',
-        onclick: function () {
-          if (!armed) { state.whyArm = w.id; render(); return; }
-          state.whyArm = null;
-          whyChange(function () { store.whyDel(w.id); });
-        }}));
-      row.appendChild(acts);
-      c.appendChild(row);
-    });
-    return c;
-  }
-
-  function whyMd(ymd) { var p = ymd.split('-'); return Number(p[1]) + '/' + Number(p[2]); }
-
-  function whyListCard(d) {
-    var c = card('たまったなぜ ' + d.cards.length + '件');
-    if (!d.cards.length) { c.appendChild(el('p', {class: 'none', text: 'まだありません。書きとめた次の朝に、ここへ答えがたまります。'})); return c; }
-    var fields = [];
-    d.cards.forEach(function (x) { if (fields.indexOf(x.card.field) < 0) fields.push(x.card.field); });
-    if (fields.indexOf(state.whyField) < 0) state.whyField = '';
-    var chips = el('div', {class: 'chips', role: 'group', 'aria-label': '分野でしぼる'});
-    [''].concat(fields).forEach(function (f) {
-      chips.appendChild(el('button', {type: 'button', class: 'chip', 'aria-pressed': state.whyField === f ? 'true' : 'false', text: f || 'すべて',
-        onclick: function () { state.whyField = f; render(); }}));
-    });
-    c.appendChild(chips);
-    if (state.whyKind) c.appendChild(el('button', {type: 'button', class: 'btn2 wide', text: '型「' + state.whyKind + '」だけ表示中 ✕ やめる',
-      onclick: function () { state.whyKind = ''; render(); }}));
-    var find = el('input', {type: 'search', class: 'whyfind', 'aria-label': 'さがす', placeholder: 'さがす（言葉・型）'});
-    find.value = state.whyFind;
-    var list = el('div');
-    function fill() {
-      var word = state.whyFind.trim().toLowerCase();
-      var hits = d.cards.filter(function (x) {
-        if (state.whyField && x.card.field !== state.whyField) return false;
-        if (state.whyKind && x.card.kind.name !== state.whyKind) return false;
-        return !word || (x.q + ' ' + x.card.answer + ' ' + x.card.kind.name).toLowerCase().indexOf(word) >= 0;
-      });
-      list.replaceChildren.apply(list, hits.length ? hits.map(function (x) {
-        var mark = x.card.check && x.card.check.mark;
-        return el('button', {type: 'button', class: 'setrow', 'aria-label': x.q + ' を開く', onclick: function () { openWhyCard(x); }},
-          el('strong', {text: x.q}),
-          el('span', {class: 'lock', text: whyMd(x.doneDate) + '・型：' + x.card.kind.name + (mark ? '・' + WHY_MARK[mark] : '')}));
-      }) : [el('p', {class: 'none', text: '当てはまるものがありません'})]);
-    }
-    find.addEventListener('input', function () { state.whyFind = find.value; fill(); });
-    c.appendChild(find);
-    fill();
-    c.appendChild(list);
-    return c;
-  }
-
-  // カード1枚。上から、答え → 答え合わせ → 3段ほり下げ → 型 → ほかの場面 → 分かっていないこと → 次のなぜ → 出典。
-  function openWhyCard(x) {
-    var k = x.card, body = [], armed = false;
-    function head(t) { return el('p', {class: 'whyh', text: t}); }
-    body.push(el('p', {class: 'lock', text: whyMd(x.doneDate) + '・' + k.field}));
-    body.push(el('p', {class: 'da', text: k.answer}));
-    if (k.check && k.check.mark) {
-      body.push(head('仮説の答え合わせ'));
-      body.push(el('p', {class: 'lock', text: 'あなたの仮説：' + x.guess}));
-      body.push(el('p', null, el('b', {text: WHY_MARK[k.check.mark] + '　'}), k.check.note));
-    }
-    body.push(head('3段ほり下げ'));
-    var ol = el('ol', {class: 'whysteps'});
-    k.steps.forEach(function (s) { ol.appendChild(el('li', null, el('b', {text: s.q}), el('br'), s.a)); });
-    body.push(ol);
-    body.push(head('型（根っこの考え方）'));
-    var same = (state.why.data ? state.why.data.cards : []).filter(function (y) { return y.card.kind.name === k.kind.name; }).length;
-    body.push(el('p', null, el('b', {text: k.kind.name}), '　' + k.kind.desc));
-    if (same > 1) body.push(el('button', {type: 'button', class: 'btn2 wide', text: '同じ型のなぜを見る（' + same + '件）',
-      onclick: function () { state.whyKind = k.kind.name; state.whyField = ''; state.whyFind = ''; closeDialog(); render(); }}));
-    body.push(head('同じ型が出るほかの場面'));
-    var ul = el('ul', {class: 'whysteps'});
-    k.others.forEach(function (s) { ul.appendChild(el('li', {text: s})); });
-    body.push(ul);
-    body.push(head('まだ分かっていないこと・別の見方'));
-    body.push(el('p', {text: k.unknown}));
-    body.push(head('次のなぜ（押すと入力欄に入ります）'));
-    k.next.forEach(function (s) {
-      body.push(el('button', {type: 'button', class: 'btn2 wide whynext', text: s,
-        onclick: function () { state.whyQ = s.slice(0, WHY_MAX_Q); state.whyGuess = ''; closeDialog(); render(); window.scrollTo(0, 0); }}));
-    });
-    var links = (k.sources || []).filter(function (s) { return /^https:\/\//.test(s.url); });
-    if (links.length) {
-      body.push(head(k.cited === false ? '調べたページ（本文からの引用はなし）' : '出典'));
-      var src = el('ul', {class: 'whysteps'});
-      links.forEach(function (s) { src.appendChild(el('li', null, el('a', {href: s.url, target: '_blank', rel: 'noopener noreferrer', text: s.title || s.url}))); });
-      body.push(src);
-    }
-    openDialog(x.q, body, [{label: '消す', run: function () {
-      if (!armed) { armed = true; return 'もう一度「消す」を押すと、このカードが消えます（元に戻せません）'; }
-      whyChange(function () { store.whyDel(x.id); });
-    }}], '閉じる');
-    if (dlg) dlg.scrollTop = 0;   // 開いた時にボタンへ飛ばず、答えから読めるように
-  }
-
-  function whyView() {
-    var frag = document.createDocumentFragment(), w = state.why, d = w.data;
-    frag.appendChild(el('div', {class: 'head'}, el('h1', {text: 'なぜ'})));
-    if (!store.config()) { frag.appendChild(el('p', {class: 'msg', text: WHY_ERRORS.config})); return frag; }
-    if (w.from === 'cache' || (d && d.pending)) frag.appendChild(el('span', {class: 'badge',
-      text: (d && d.pending ? '送信待ち ' + d.pending + '件　' : '') + (w.from === 'cache' ? '保存済みを表示中' : '')}));
-    frag.appendChild(whyInputCard(d));
-    if (!d) { frag.appendChild(el('p', {class: 'msg', text: w.loading ? '読み込み中…' : WHY_ERRORS[w.error] || WHY_ERRORS.offline})); return frag; }
-    if (d.wait.length) frag.appendChild(whyWaitCard(d));
-    frag.appendChild(whyListCard(d));
-    return frag;
-  }
-
-  // 朝刊の上に出す。今日できた答えがある日だけ。
+  // 朝刊の上に出す知らせ。今日届いた答えか、会社のなぜがある日だけ。読む・書くのは「俺のなぜ」で。
   function whyTodayCard() {
-    var d = store.savedWhy(), today = store.today();
-    var n = d ? d.cards.filter(function (x) { return x.doneDate === today; }).length : 0;
-    if (!n) return null;
-    return card('なぜ', el('p', null, el('b', {text: 'なぜの答えが ' + n + '件　'}), '夜のあいだに調べました'),
-      el('button', {type: 'button', class: 'btn2 wide', text: '答えを読む', onclick: function () { state.tab = 'why'; loadWhy(); window.scrollTo(0, 0); }}));
+    var d = store.savedWhyToday();
+    if (!d) return null;
+    var got = [['なぜの答え', d.why], ['調べ係のレポート', d.deep], ['月の自分レポート', d.month]].filter(function (x) { return x[1]; })
+      .map(function (x) { return x[0] + ' ' + x[1] + '件'; });
+    if (!got.length && !d.ask) return null;
+    return card('俺のなぜ', got.length ? el('p', null, el('b', {text: got.join('・')}), ' が届いています') : null,
+      d.ask ? el('p', null, '会社のなぜ：' + d.ask.q) : null,
+      el('a', {class: 'btn2 wide linkbtn', href: NAZE_URL, text: '俺のなぜを開く'}));
   }
 
   function soonView(name) {
@@ -2348,7 +2180,6 @@
       state.tab === 'settings' ? settingsView() :
       state.tab === 'money' ? moneyView() :
       state.tab === 'meal' ? mealView() :
-      state.tab === 'why' ? whyView() :
       soonView(TABS.filter(function (t) { return t[0] === state.tab; })[0][1]));
     tabs.replaceChildren.apply(tabs, TABS.map(function (t) {
       return el('button', {type: 'button', 'aria-current': state.tab === t[0] ? 'page' : null, text: t[1],
@@ -2360,7 +2191,6 @@
           else if (t[0] === 'settings') { render(); loadSettings(); }
           else if (t[0] === 'money') loadMoney();
           else if (t[0] === 'meal') { state.mealPref = null; loadMeal(); }
-          else if (t[0] === 'why') { state.whyArm = null; loadWhy(); }
           else render();
           window.scrollTo(0, 0);
         }});
@@ -2383,7 +2213,6 @@
     if (state.tab === 'plan') loadEvents();
     if (state.tab === 'schedule') loadDay();
     if (state.tab === 'money' && !dlg) loadMoney();
-    if (state.tab === 'why' && !dlg) loadWhy();
     lastPin = ''; // 通知欄から消されていても出し直す
     if (pinOn() && state.tab !== 'schedule') store.day(store.today()).then(pinToday);
     // 日をまたいで開き直した時は、今日の朝刊に切り替える
@@ -2395,7 +2224,7 @@
   if (location.hash === '#schedule') { state.tab = 'schedule'; loadDay(); }
   else if (location.hash === '#money') { state.tab = 'money'; loadMoney(); }
   else if (location.hash === '#meal') { state.tab = 'meal'; loadMeal(); }
-  else if (location.hash === '#why') { state.tab = 'why'; loadWhy(); }
+  else if (location.hash === '#why') location.replace(NAZE_URL);
   else load();
   if (pinOn() && state.tab !== 'schedule') store.day(store.today()).then(pinToday);
   flush();

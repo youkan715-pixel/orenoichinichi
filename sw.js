@@ -1,11 +1,12 @@
 // オフライン対応。まず保存済みを返し、裏で新しい版を取りに行く。
-const CACHE = 'daily-v17';
+const CACHE = 'daily-v18';
 const FILES = ['./', 'index.html', 'app.js', 'store.js', 'manifest.json', 'icon.svg', 'icon.png'];
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES)).then(() => self.skipWaiting()));
 });
 self.addEventListener('activate', e => {
-  e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== CACHE).map(k => caches.delete(k)))).then(() => self.clients.claim()));
+  e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k.startsWith('daily-') && k !== CACHE)   /* 保存場所はほかのアプリと共通なので、自分の古い版だけ消す */
+    .map(k => caches.delete(k)))).then(() => self.clients.claim()));
 });
 // 通知欄の時間割を押したら、アプリのスケジュールのページを開く（開いていれば前に出す）。
 self.addEventListener('notificationclick', e => {
