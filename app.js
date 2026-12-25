@@ -1863,6 +1863,7 @@
     var n = store.pending();
     var frag = document.createDocumentFragment();
     frag.appendChild(el('div', {class: 'head'}, el('h1', {text: '設定'})));
+    if (window.themeButton) frag.appendChild(el('div', {class: 'card'}, el('h2', {text: '画面の明るさ'}), themeButton('btn2', 'text')));
     frag.appendChild(card('つなぎ先', form,
       el('p', {class: 'note', text: 'URL と合言葉は、このスマホの中にだけ保存されます。'})));
     frag.appendChild(card('送信待ち', el('p', {class: 'none', text: n ? n + '件（つながった時に送ります）' : 'ありません'})));
