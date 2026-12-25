@@ -4,19 +4,25 @@
 const TAU = Math.PI * 2, rnd = n => { const x = Math.sin(n * 127.1 + 11.7) * 43758.5453; return x - Math.floor(x); };
 const cl = (x, a = 0, b = 1) => Math.max(a, Math.min(b, x)), ease = x => { x = cl(x); return x * x * (3 - 2 * x); };
 const SERIF = '"Hoefler Text","Iowan Old Style",Georgia,serif', AB = 'abdefgjkpqrtwyzæðʃʒŋəθʊɪʌɔɑɜɛˈː', IPA = ['/ˈlæŋɡwɪdʒ/', '/θɪŋk/', '/ˈmeʒɚ/', '/ʃʊr/', '/ˈvɔɪs/', '/əˈtʃiːv/', '/ˈjuːʒuəl/', '/bɪˈliːv/'];
+// 文字やぼかしは描くのが重いので、1回だけ小さな絵にして使い回す（中心が今の原点に来る）
+const stamps = new Map();
+function stamp(c, R, key, w, h, make){
+  key += '|' + R; let e = stamps.get(key);
+  if (!e){ if (stamps.size > 400) stamps.clear(); e = document.createElement('canvas'); e.width = Math.ceil(w * R); e.height = Math.ceil(h * R); const g = e.getContext('2d'); g.setTransform(R, 0, 0, R, e.width / 2, e.height / 2); make(g); stamps.set(key, e); }
+  c.drawImage(e, -e.width / 2 / R, -e.height / 2 / R, e.width / R, e.height / R);
+}
 // 絵：c 描く先 / w h 画面の大きさ / t 秒 / k 反応してからの秒（まだなら 99） / C 色
 const E = {
   // ばらばらの文字が漂う。反応すると少しだけ速く流れる
   活字(c, w, h, t, k, C, S){
     S.o = (S.o || 0) + (S.l ? Math.min(.1, t - S.l) : 0) * (1 + (k < 2 ? 14 * (1 - k / 2) ** 2 : 0)); S.l = t;
-    c.textAlign = 'center'; c.textBaseline = 'middle';
     const N = Math.round(cl(w * h / 5200, 40, 190));
     for (let i = 0; i < N; i++){
-      const z = 13 + rnd(i + 9) ** 2 * 34, x = (rnd(i) * (w + 80) + S.o * (2 + rnd(i + 3) * 5)) % (w + 80) - 40, y = rnd(i + 77) * h + Math.sin(t * .2 + i) * 8;
+      const z = Math.round(13 + rnd(i + 9) ** 2 * 34), x = (rnd(i) * (w + 80) + S.o * (2 + rnd(i + 3) * 5)) % (w + 80) - 40, y = rnd(i + 77) * h + Math.sin(t * .2 + i) * 8;
       c.save(); c.translate(x, y); c.rotate((rnd(i + 5) - .5) * 1.1 + Math.sin(t * .13 + i) * .12);
-      c.font = z + 'px ' + SERIF; c.fillStyle = i % 9 ? C.ink : C.ac; c.globalAlpha = i % 9 ? .1 + rnd(i + 31) * .16 : .42;
-      if (i % 8 === 3){ c.font = '17px ' + SERIF; c.globalAlpha = .3; c.fillText(IPA[(i >> 3) % IPA.length], 0, 0); }   // 8つに1つは、つながった発音記号
-      else c.fillText(AB[Math.floor(rnd(i + 200) * AB.length)], 0, 0);
+      const ipa = i % 8 === 3, col = i % 9 ? C.ink : C.ac, size = ipa ? 17 : z, word = ipa ? IPA[(i >> 3) % IPA.length] : AB[Math.floor(rnd(i + 200) * AB.length)];   // 8つに1つは、つながった発音記号
+      c.globalAlpha = ipa ? .3 : i % 9 ? .1 + rnd(i + 31) * .16 : .42;
+      stamp(c, C.R, word + size + col, ipa ? 130 : size * 2, size * 2, g => { g.textAlign = 'center'; g.textBaseline = 'middle'; g.font = size + 'px ' + SERIF; g.fillStyle = col; g.fillText(word, 0, 0); });
       c.restore();
     }
   },
@@ -101,11 +107,12 @@ const E = {
     const NAME = ['現金', '売掛金', '仕入', '売上', '買掛金', '備品', '資本金', '借入金', '繰越商品', '当座預金', '未払金', '減価償却費'], WORD = ['借方', '貸方', '¥', '△', '合計', '残高', '摘要'];
     c.textBaseline = 'middle'; const N = Math.round(cl(w * h / 9500, 26, 96));
     for (let i = 0; i < N; i++){ const W = w + 200, x = ((rnd(i) * W + t * (2 + rnd(i + 3) * 4)) % W) - 100, y = rnd(i + 77) * h + Math.sin(t * .18 + i) * 6, m = i % 4;
-      c.save(); c.translate(x, y); c.rotate((rnd(i + 5) - .5) * .22); c.fillStyle = c.strokeStyle = i % 7 === 2 ? C.ac : C.ink; c.globalAlpha = i % 7 === 2 ? .42 : .15 + rnd(i + 31) * .13; c.textAlign = 'center';
+      c.save(); c.translate(x, y); c.rotate((rnd(i + 5) - .5) * .22); c.globalAlpha = i % 7 === 2 ? .42 : .15 + rnd(i + 31) * .13; const col = i % 7 === 2 ? C.ac : C.ink;
+      stamp(c, C.R, 'T' + i + col, 160, m ? 50 : 130, c => { c.textAlign = 'center'; c.textBaseline = 'middle'; c.fillStyle = c.strokeStyle = col;
       if (m === 0){ const z = .85 + rnd(i + 9) * .5; c.scale(z, z); c.lineWidth = 1.1; c.beginPath(); c.moveTo(-52, 0); c.lineTo(52, 0); c.moveTo(0, 0); c.lineTo(0, 44); c.stroke();
         c.font = '14px ' + F; c.fillText(NAME[(i >> 2) % NAME.length], 0, -11); c.font = '12px ' + F; c.textAlign = 'right'; c.fillText(yen(i), -5, 14); c.fillText(yen(i + 60), 50, 14); if (i % 3) c.fillText(yen(i + 90), -5, 32); }
       else if (m === 3){ c.font = 15 + rnd(i + 9) * 15 + 'px ' + F; c.fillText(WORD[(i >> 2) % WORD.length], 0, 0); }
-      else { c.font = 13 + rnd(i + 9) ** 2 * 20 + 'px ' + F; c.fillText(yen(i + 20), 0, 0); }
+      else { c.font = 13 + rnd(i + 9) ** 2 * 20 + 'px ' + F; c.fillText(yen(i + 20), 0, 0); } });
       c.restore(); }
     if (k < 6){ const p = ease(k / 1.1), f = 1 - ease((k - 4) / 2), v = Math.round(1250 * p) * 1000; c.strokeStyle = c.fillStyle = C.ac; c.lineWidth = 1.6; c.font = '19px ' + F; c.textAlign = 'right';
       for (const y of [44, h * .37, h * .72]){ c.globalAlpha = .85 * f; for (const d of [0, 4]){ c.beginPath(); c.moveTo(0, y + d); c.lineTo(w * ease((k - .5) / 1), y + d); c.stroke(); }
@@ -151,17 +158,19 @@ function findBare(){
   if (head) walk(head, true); const m = document.querySelector('main'); if (m) walk(m, false);
 }
 const hit = e => { S.n = (S.n || 0) + 1; if (e && e.clientX){ S.x = e.clientX; S.y = e.clientY; } else S.x = S.y = undefined; k0 = performance.now(); };
-new MutationObserver(ms => { bare = null; const g = me.dataset.good; if (g && ms.some(m => [...m.addedNodes].some(n => n.nodeType === 1 && n.tagName !== 'CANVAS' && (n.matches(g) || n.querySelector(g))))) hit(); }).observe(document.body, {childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'hidden', 'open']});
+new MutationObserver(ms => { bare = null; const g = me.dataset.good; if (g && ms.some(m => [...m.addedNodes].some(n => n.nodeType === 1 && n.tagName !== 'CANVAS' && (n.matches(g) || n.querySelector(g))))) hit(); again(); }).observe(document.body, {childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'hidden', 'open']});
 function clear(c, inHead, ox, oy){
   if (!bare) findBare();
-  c.save(); c.globalCompositeOperation = 'destination-out'; c.fillStyle = '#000';
+  c.save(); c.globalCompositeOperation = 'destination-out'; c.fillStyle = '#000'; c.globalAlpha = .9;
   const g = document.createRange();
   for (const [x, t] of bare){ if (t !== inHead) continue; g.selectNodeContents(x); const q = g.getBoundingClientRect(); if (!q.width || q.bottom < 0 || q.top > innerHeight) continue;
-    c.shadowColor = '#000'; c.shadowBlur = 22; c.globalAlpha = .9; c.beginPath(); c.roundRect(q.x - ox - 3, q.y - oy, q.width + 6, q.height, 9); c.fill(); }
+    const W = Math.ceil(q.width) + 6, H = Math.ceil(q.height); if (H > 2 * innerHeight){ c.fillRect(q.x - ox - 3, q.y - oy, W, H); continue; }
+    c.save(); c.translate(q.x - ox - 3 + W / 2, q.y - oy + H / 2);
+    stamp(c, 1, 'box' + W + 'x' + H, W + 48, H + 48, g => { g.fillStyle = g.shadowColor = '#000'; g.shadowBlur = 11; g.beginPath(); g.roundRect(-W / 2, -H / 2, W, H, 9); g.fill(); }); c.restore(); }
   c.restore();
 }
 function paint(ms){
-  const w = innerWidth, h = innerHeight, R = Math.min(devicePixelRatio || 1, 2), k = still.matches ? 99 : Math.min(99, (ms - k0) / 1000);
+  const w = innerWidth, h = innerHeight, R = C.R = lv ? 1 : Math.min(devicePixelRatio || 1, 2), k = calm() ? 99 : Math.min(99, (ms - k0) / 1000);
   const fit = (l, W, H) => { const a = Math.round(W * R), b = Math.round(H * R); if (l.e.width !== a || l.e.height !== b){ l.e.width = a; l.e.height = b; } l.c.setTransform(1, 0, 0, 1, 0, 0); l.c.globalAlpha = 1; l.c.clearRect(0, 0, a, b); };
   fit(back, w, h); back.c.setTransform(R, 0, 0, R, 0, 0); draw(back.c, w, h, still.matches ? 4 : ms / 1000, k, C, S);
   // 上の帯は後ろの絵の同じ場所を薄く写す（帯の地の色で隠れるため）
@@ -175,22 +184,42 @@ function letters(ms){
   for (let i = F.length - 1; i >= 0; i--){ const f = F[i]; f.t ??= ms + f.d; const u = (ms - f.t) / 850; if (u >= 1){ F.splice(i, 1); continue; } if (u < 0) continue;
     const e = 1 - (1 - u) ** 3; c.save(); c.globalAlpha = u < .7 ? .95 : (1 - u) / .3; c.translate(f.x + (f.X - f.x) * e + Math.sin(u * Math.PI) * f.b, f.y + (f.Y - f.y) * e); c.rotate(Math.sin(u * Math.PI) * f.r); c.font = (21 - 8 * e) + 'px ' + SERIF; c.fillText(f.s, 0, 0); c.restore(); }
 }
-function loop(ms){ if (ms - last > 30){ last = ms; paint(ms); } letters(ms); if (!still.matches) requestAnimationFrame(loop); }
-const start = () => { colors(); requestAnimationFrame(still.matches ? paint : loop); };
+// 重い端末への備え：コマが落ちていたら少し描くのを休み、休むと速くなる（＝背景のせい）時だけ、控えめ(1)→止める(2) と下げる。
+// 省電力で元から30コマの端末や、ページ自身が重い時は、休んでも速くならないので下げない
+let lv = 0, prev = 0, rest = 0, probe = 0, win = [], timer = 0;
+const calm = () => still.matches || lv > 1;
+function pace(ms){
+  const d = ms - prev; prev = ms; rest ||= ms + 1500;
+  if (d <= 0 || d > 1000 || ms < rest){ win = []; probe = 0; return; }
+  win.push(d); if (win.length < (probe ? 20 : 45)) return;
+  const m = win.sort((a, b) => a - b)[win.length >> 1]; win = [];
+  if (!probe){ if (m > 24) probe = m; return; }
+  if (m < probe * .75) back.e.dataset.lv = ++lv; else rest = ms + 60000;
+  probe = 0;
+}
+// 止めている時も、文字の後ろだけは消し直す（スクロールなどが落ち着いてから1回）
+function again(){ if (!calm()) return; clearTimeout(timer); timer = setTimeout(() => requestAnimationFrame(() => paint(last)), 160); }
+function loop(ms){
+  pace(ms); if (calm()){ F.length = 0; letters(ms); return again(); }
+  if (!probe && ms - last > (lv ? 64 : 30)){ last = ms; paint(ms); }
+  letters(ms); requestAnimationFrame(loop);
+}
+const start = () => { colors(); requestAnimationFrame(calm() ? paint : loop); };
 // 反応：ページを移った時、data-tap の部品を押した時、data-good の表示（正解など）が出た時、チェックを付けた時
 // （data-word があれば、チェックした行のその言葉の文字が data-to へ飛ぶ）
 document.addEventListener('click', e => { if (e.target.closest('[role=tab],nav button,nav a' + (me.dataset.tap ? ',' + me.dataset.tap : ''))) hit(e); }, true);
 document.addEventListener('change', e => {
   if (e.target.type !== 'checkbox' || e.target.closest('form,dialog,.dlg')) return;
   if (me.dataset.e === '日時計') mark(e.target.checked);
-  if (!e.target.checked || still.matches) return;
+  if (calm()) return again();
+  if (!e.target.checked) return;
   hit();
   const li = e.target.closest('li'), w = me.dataset.word && li && li.querySelector(me.dataset.word), to = me.dataset.to && document.querySelector(me.dataset.to);
   if (!w || !to) return;
   const text = [...w.childNodes].filter(n => n.nodeType === 3).map(n => n.data).join('').trim().slice(0, 28), a = w.getBoundingClientRect(), b = to.getBoundingClientRect();
   [...text].forEach((s, i) => { if (s !== ' ') F.push({s, x: a.x + 14 + i * 9.5, y: a.y + 22, X: b.x + 34 + i * 1.5, Y: b.y + b.height / 2, d: i * 22, b: (rnd(i + S.n) - .5) * 70, r: (rnd(i + 3) - .5) * 2 }); });
 }, true);
-addEventListener('themechange', () => { colors(); if (still.matches) requestAnimationFrame(paint); });
-still.addEventListener('change', start); addEventListener('resize', () => { if (still.matches) requestAnimationFrame(paint); });
+addEventListener('themechange', () => { colors(); again(); });
+still.addEventListener('change', start); addEventListener('resize', again); addEventListener('scroll', again, {passive: true, capture: true});
 start();
 })();
